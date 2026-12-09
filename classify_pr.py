@@ -752,6 +752,7 @@ def gate_fields(body, defaults=None):
     """
     body, defaults = body or {}, defaults or {}
     return {
+        "data_dir": list(body.get("data_dir") or []),
         "may_skip": list(body.get("may_skip") or []),
         "correctness_checks": list(body.get("correctness_checks") or []),
         "merge_gate_max_per_day": body.get("merge_gate_max_per_day"),
@@ -774,9 +775,31 @@ def gate_fields(body, defaults=None):
     }
 
 
+class AmbiguousRepo(Exception):
+    """A registry entry that does not say which owner's repo it is for."""
+
+
 def gate_config(registry, repo):
-    """The gate's settings for `owner/name`, given load_gate_config()'s registry."""
-    return gate_fields(registry.get(repo.split("/")[-1]), registry.get(FLEET))
+    """The gate's settings for `owner/name`, given load_gate_config()'s registry.
+
+    The registry is keyed by bare name, and two owners can each have a repo
+    of one name. An entry is for the owner its `owner:` names. One without
+    `owner:` is the first configured owner's, as it is wherever the registry
+    is turned into repo names; asked about the same name under another
+    owner, it cannot say which repo it meant, and that raises.
+    """
+    owner, _, name = repo.rpartition("/")
+    entry = registry.get(name) or {}
+    claimed = entry.get("owner")
+    if claimed is None:
+        if name in registry and len(OWNERS) > 1 and owner.lower() != OWNERS[0].lower():
+            raise AmbiguousRepo(
+                f"repos.yml entry `{name}` has no `owner:` and {repo} is not "
+                f"{OWNERS[0]}'s: add `owner: {owner}` if it is for this repo, "
+                f"`owner: {OWNERS[0]}` if it is not")
+    elif str(claimed).lower() != owner.lower():
+        entry = {}
+    return gate_fields(entry, registry.get(FLEET))
 
 
 def parse_repos_yml(path=None):
@@ -809,12 +832,10 @@ def parse_repos_yml(path=None):
             "paused": bool(body.get("paused", False)),
             "base": body.get("base_branch"),
             "status": body.get("status", "?"),
-            "data_dir": list(body.get("data_dir") or []),
-            # Which account owns this repo, when a bare key is ambiguous
-            # across OWNERS (one fleet can span a personal account and an
-            # org with overlapping repo names). None when the operator did
-            # not say -- all_repos()'s fallback then guesses the first
-            # configured owner, same as everywhere else that guess is made.
+            # Which account owns this repo (one fleet can span a personal
+            # account and an org with overlapping repo names). None when the
+            # operator did not say: the first configured owner's, and
+            # gate_config() refuses to stretch it to another's.
             "owner": body.get("owner"),
             **gate_fields(body, defaults),
         }
@@ -827,6 +848,9 @@ def load_data_dirs():
     Forgiving on purpose, unlike parse_repos_yml: this only enriches the
     `data-artifact-only` shape check, so a missing file or missing PyYAML
     should degrade to "no data dirs declared" rather than halt a merge sweep.
+
+    Keyed by bare name, so it cannot tell two owners' repos apart. The gate
+    itself reads `data_dir` through gate_config(), which can.
     """
     try:
         return {k: e["data_dir"] for k, e in parse_repos_yml().items()
@@ -836,9 +860,14 @@ def load_data_dirs():
 
 
 def load_gate_config():
-    """The gate's registry: {bare repo name: {field: value}}, plus the fleet's
-    defaults under FLEET. Read one repo's settings with gate_config(), which
-    also answers for a repo the registry does not list.
+    """The gate's registry: {bare repo name: {field: value, "owner": ...}},
+    plus the fleet's defaults under FLEET. Read one repo's settings with
+    gate_config(), never by key: it matches the owner too, and also answers
+    for a repo the registry does not list.
+
+      data_dir                paths the repo regenerates (scraper output,
+                              rendered data). A PR touching nothing else is
+                              `data-artifact-only`. Absent: no PR is.
 
       may_skip                required check names that may pass as `skipped`
                               (a path-filtered job). Absent: a skipped
@@ -899,7 +928,7 @@ def load_gate_config():
     except (OSError, SystemExit):
         return {}
     defaults = _fleet_defaults(doc)
-    return {**{k: gate_fields(body, defaults)
+    return {**{k: dict(gate_fields(body, defaults), owner=(body or {}).get("owner"))
                for k, body in (doc.get("repos") or {}).items()},
             FLEET: defaults}
 
@@ -1466,7 +1495,13 @@ def _selftest_bumps():
 def main():
     as_json = "--json" in sys.argv
     validate = "--validate" in sys.argv
-    data_dirs = load_data_dirs()
+    registry = load_gate_config()
+
+    def data_dirs(repo):
+        try:
+            return gate_config(registry, repo)["data_dir"]
+        except AmbiguousRepo as exc:
+            raise SystemExit(str(exc))
 
     if validate:
         failures = selftest()
@@ -1490,7 +1525,7 @@ def main():
             meta = gh_json("pr", "view", str(num), "--repo", repo,
                            "--json", "title,body") or {}
             got = promote_candidate(
-                classify(paths, data_dirs.get(repo.split("/")[1])),
+                classify(paths, data_dirs(repo)),
                 meta.get("title", ""), meta.get("body", "") or "")
             ok = "PASS" if got == expected else "FAIL"
             if got != expected:
@@ -1505,9 +1540,8 @@ def main():
     rows = []
     for pr in fetch_open_prs():
         repo = pr["repository"]["nameWithOwner"]
-        name = repo.split("/")[1]
         paths = changed_paths(repo, pr["number"])
-        shape = promote_candidate(classify(paths, data_dirs.get(name)),
+        shape = promote_candidate(classify(paths, data_dirs(repo)),
                                   pr.get("title", ""), pr.get("body", ""))
         rows.append({
             "repo": repo, "number": pr["number"], "title": pr["title"],

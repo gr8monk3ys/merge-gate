@@ -17,7 +17,7 @@ ENTRY = st.fixed_dictionaries({}, optional={
     "allow_tests_only": FLAG, "allow_reviewed": FLAG, "allow_reviewed_content": FLAG,
     "require_diff_review": FLAG, "require_verify_evidence": FLAG,
     "merge_gate_paused": FLAG, "may_skip": LIST, "correctness_checks": LIST,
-    "gate_required_checks": LIST, "merge_gate_ack_reverts": LIST,
+    "gate_required_checks": LIST, "merge_gate_ack_reverts": LIST, "data_dir": LIST,
     "verify_workflow": st.one_of(st.none(), st.just(".github/workflows/ci.yml"), st.just(7)),
     "merge_gate_max_per_day": st.one_of(st.none(), st.integers(0, 9)),
 })
@@ -29,7 +29,8 @@ REGISTRY = st.fixed_dictionaries(
 # require_verify_evidence, the two caps) is a brake a repo may add: taking it
 # out releases that brake and nothing else.
 GRANTS = ("allow_tests_only", "allow_reviewed", "allow_reviewed_content")
-NAMED = ("may_skip", "correctness_checks", "gate_required_checks", "merge_gate_ack_reverts")
+NAMED = ("may_skip", "correctness_checks", "gate_required_checks", "merge_gate_ack_reverts",
+         "data_dir")
 
 
 def no_looser(a, b):

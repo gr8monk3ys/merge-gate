@@ -63,10 +63,10 @@ import gate_ledger as ledger  # noqa: E402
 import classify_pr  # noqa: E402
 import gh_transport  # noqa: E402
 from classify_pr import (  # noqa: E402
-    DEFAULT_WORKERS, _run_gh, auto_mergeable, bail_if, bump_kind,
+    AmbiguousRepo, DEFAULT_WORKERS, _run_gh, auto_mergeable, bail_if, bump_kind,
     changed_paths, classify, conflict_self_heals, content_veto, count_new_tests,
     enumerate_open_prs, gate_config, is_conflict, is_correctness_check,
-    is_dependabot, load_data_dirs, load_gate_config, promote_candidate, repo_visibility,
+    is_dependabot, load_gate_config, promote_candidate, repo_visibility,
     tests_only_veto,
 )
 
@@ -223,10 +223,14 @@ def in_queue(pr, gate_cfg):
     repo = pr["repository"]["nameWithOwner"]
     if is_loop_produced(repo, pr["number"], pr):
         return True
-    cfg = gate_config(gate_cfg, repo)
     login = ((pr.get("author") or {}).get("login") or "").lower()
-    return (cfg.get("allow_reviewed") is True
-            and login in {o.lower() for o in classify_pr.OWNERS})
+    if login not in {o.lower() for o in classify_pr.OWNERS}:
+        return False
+    try:
+        return gate_config(gate_cfg, repo)["allow_reviewed"]
+    except AmbiguousRepo:
+        # Queued so that reading it reports why there is no verdict.
+        return True
 
 
 def required_checks(repo, branch):
@@ -364,7 +368,10 @@ class RepoCache:
         self.gate_cfg = gate_cfg or {}
 
     def config(self, repo):
-        return gate_config(self.gate_cfg, repo)
+        try:
+            return gate_config(self.gate_cfg, repo)
+        except AmbiguousRepo as exc:
+            raise ReadFailed(str(exc))
 
     def get(self, key, read):
         with self._lock:
@@ -754,7 +761,7 @@ class Reading:
         self.diff_review: str | None = None
 
 
-def _read(pr, repo, num, data_dirs, cache=None, stop=None):
+def _read(pr, repo, num, cache=None, stop=None):
     """The read half of one PR's judgement. Raises ReadFailed.
 
     Safe to run concurrently with other PRs' reads: it touches nothing on
@@ -762,6 +769,7 @@ def _read(pr, repo, num, data_dirs, cache=None, stop=None):
     of the budget give up between calls once the budget is gone.
     """
     cache = cache if cache is not None else RepoCache()
+    cfg = cache.config(repo)
     r = Reading(pr, repo, num)
     bail_if(stop)
     paths = r.paths = changed_paths(repo, num)
@@ -769,7 +777,7 @@ def _read(pr, repo, num, data_dirs, cache=None, stop=None):
     r.tier = bump_kind(title, body)
     # classify() reads paths only; the version judgement needs the PR text.
     r.shape = promote_candidate(
-        classify(paths, data_dirs.get(repo.split("/")[1])), title, body)
+        classify(paths, cfg["data_dir"]), title, body)
     r.mergeable = auto_mergeable(r.shape, paths)
     if r.mergeable and r.source == "other":
         # Not the fleet's output (in_queue): a person's PR, which a shape
@@ -852,7 +860,6 @@ def _read(pr, repo, num, data_dirs, cache=None, stop=None):
     # _decide() refuses the merge unless the review passed. An unreadable
     # diff is never reviewable: "I could not see it" does not become "someone
     # else looked".
-    cfg = cache.config(repo)
     if (not r.mergeable and r.shape != "unreadable"
             and cfg.get("allow_reviewed") is True
             and (not content_veto(paths)
@@ -1575,14 +1582,14 @@ def _decide(r, s):
     s.moved.add((repo, base))
 
 
-def _evaluate(pr, repo, num, data_dirs, s, cache=None):
+def _evaluate(pr, repo, num, s, cache=None):
     """Reach a verdict for one PR and file it. _read() then _decide().
 
     The serial form, for callers judging one PR at a time. sweep() runs the
     two halves apart so reads can overlap; the verdict is the same either
     way, because _read() never looks at the Sweep.
     """
-    _decide(_read(pr, repo, num, data_dirs, cache), s)
+    _decide(_read(pr, repo, num, cache), s)
 
 
 def sweep(deadline=None, clock=time.monotonic, workers=None, record=True):
@@ -1628,7 +1635,6 @@ def sweep(deadline=None, clock=time.monotonic, workers=None, record=True):
     Honours DRY_RUN exactly as main() does; `Sweep.moved` is filled in either
     mode, so a report describes the run a real one would perform.
     """
-    data_dirs = load_data_dirs()
     gate_cfg = load_gate_config()
     vis = repo_visibility() if ONLY_PUBLIC else {}
     s = Sweep(record=record)
@@ -1658,7 +1664,7 @@ def sweep(deadline=None, clock=time.monotonic, workers=None, record=True):
     stop = threading.Event()
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(_read, pr, pr["repository"]["nameWithOwner"],
-                               pr["number"], data_dirs, cache, stop)
+                               pr["number"], cache, stop)
                    for pr in considered]
         for i, (pr, fut) in enumerate(zip(considered, futures)):
             repo = pr["repository"]["nameWithOwner"]
