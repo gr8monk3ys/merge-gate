@@ -716,6 +716,69 @@ def repos_yml_path():
 REPOS_YML = repos_yml_path()
 
 
+def _repos_doc(path=None):
+    """repos.yml as parsed YAML. Raises as parse_repos_yml documents."""
+    try:
+        import yaml
+    except ImportError:
+        raise SystemExit("repos.yml needs PyYAML to parse: pip install pyyaml")
+    with open(path or repos_yml_path()) as f:
+        return yaml.safe_load(f) or {}
+
+
+def _fleet_defaults(doc):
+    """The one gate field `defaults:` may set for every repo, if it does."""
+    d = doc.get("defaults")
+    return ({"require_diff_review": d["require_diff_review"]}
+            if isinstance(d, dict) and "require_diff_review" in d else {})
+
+
+# The registry key holding the fleet's defaults. Not a possible repo name.
+FLEET = "*"
+
+
+def gate_fields(body, defaults=None):
+    """One repo's gate settings from its repos.yml entry (see load_gate_config).
+
+    The one place an absent or malformed field takes its value, and a repo
+    with no entry is the same call with an empty `body`: being left out of
+    the registry never reads differently from being listed with nothing set.
+
+    A field that lets more merge is granted only by the entry itself: a
+    literal `true`, a list of names, a workflow path. The diff review is owed
+    unless the entry, or else the fleet's `defaults:`, says a literal
+    `false`. The rest (a pause, a cap, verify evidence) are brakes an entry
+    may add, and absent adds none.
+    """
+    body, defaults = body or {}, defaults or {}
+    return {
+        "may_skip": list(body.get("may_skip") or []),
+        "correctness_checks": list(body.get("correctness_checks") or []),
+        "merge_gate_max_per_day": body.get("merge_gate_max_per_day"),
+        "max_fix_attempts": body.get("max_fix_attempts"),
+        "merge_gate_paused": bool(body.get("merge_gate_paused", False)),
+        "merge_gate_ack_reverts": [str(s) for s in
+                                   body.get("merge_gate_ack_reverts") or []],
+        "allow_tests_only": body.get("allow_tests_only") is True,
+        "require_verify_evidence": body.get("require_verify_evidence") is True,
+        "gate_required_checks": list(body.get("gate_required_checks") or []),
+        "allow_reviewed": body.get("allow_reviewed") is True,
+        "allow_reviewed_content": body.get("allow_reviewed_content") is True,
+        "require_diff_review": body.get(
+            "require_diff_review", defaults.get("require_diff_review")) is not False,
+        # The one workflow whose runs may supply a verify-report, by path
+        # (".github/workflows/ci.yml"). Absent: no evidence, ever.
+        "verify_workflow": (body.get("verify_workflow")
+                            if isinstance(body.get("verify_workflow"), str)
+                            else None),
+    }
+
+
+def gate_config(registry, repo):
+    """The gate's settings for `owner/name`, given load_gate_config()'s registry."""
+    return gate_fields(registry.get(repo.split("/")[-1]), registry.get(FLEET))
+
+
 def parse_repos_yml(path=None):
     """repos.yml's `repos:` block as {key: {loops, paused, base, status, data_dir}}.
 
@@ -736,20 +799,10 @@ def parse_repos_yml(path=None):
     says must never receive a guess. load_data_dirs() below deliberately
     softens that for consumers who only want an optional enrichment.
     """
-    path = path or repos_yml_path()
-    try:
-        import yaml
-    except ImportError:
-        raise SystemExit("repos.yml needs PyYAML to parse: pip install pyyaml")
-    with open(path) as f:
-        doc = yaml.safe_load(f) or {}
-    repos = doc.get("repos") or {}
-    # The one gate field a fleet may set once for every repo: it only ever
-    # adds a condition, so a default cannot loosen anything. A repo's own
-    # value wins, `false` included.
-    defaults = doc.get("defaults") if isinstance(doc.get("defaults"), dict) else {}
+    doc = _repos_doc(path)
+    defaults = _fleet_defaults(doc)
     out = {}
-    for key, body in repos.items():
+    for key, body in (doc.get("repos") or {}).items():
         body = body or {}
         out[key] = {
             "loops": list(body.get("loops") or []),
@@ -763,29 +816,7 @@ def parse_repos_yml(path=None):
             # not say -- all_repos()'s fallback then guesses the first
             # configured owner, same as everywhere else that guess is made.
             "owner": body.get("owner"),
-            # Gate trust settings (see load_gate_config). Every one of these
-            # can only make the gate STRICTER or name a human decision; an
-            # absent field is the strict default.
-            "may_skip": list(body.get("may_skip") or []),
-            "correctness_checks": list(body.get("correctness_checks") or []),
-            "merge_gate_max_per_day": body.get("merge_gate_max_per_day"),
-            "max_fix_attempts": body.get("max_fix_attempts"),
-            "merge_gate_paused": bool(body.get("merge_gate_paused", False)),
-            "merge_gate_ack_reverts": [str(s) for s in
-                                       body.get("merge_gate_ack_reverts") or []],
-            # Only a literal `true` opts in; anything else is the strict default.
-            "allow_tests_only": body.get("allow_tests_only") is True,
-            "require_verify_evidence": body.get("require_verify_evidence") is True,
-            "gate_required_checks": list(body.get("gate_required_checks") or []),
-            "allow_reviewed": body.get("allow_reviewed") is True,
-            "allow_reviewed_content": body.get("allow_reviewed_content") is True,
-            "require_diff_review": body.get(
-                "require_diff_review", defaults.get("require_diff_review")) is True,
-            # The one workflow whose runs may supply a verify-report, by path
-            # (".github/workflows/ci.yml"). Absent: no evidence, ever.
-            "verify_workflow": (body.get("verify_workflow")
-                                if isinstance(body.get("verify_workflow"), str)
-                                else None),
+            **gate_fields(body, defaults),
         }
     return out
 
@@ -804,17 +835,10 @@ def load_data_dirs():
         return {}
 
 
-GATE_CONFIG_FIELDS = ("may_skip", "correctness_checks", "merge_gate_max_per_day",
-                      "max_fix_attempts",
-                      "merge_gate_paused", "merge_gate_ack_reverts",
-                      "allow_tests_only", "require_verify_evidence",
-                      "verify_workflow", "allow_reviewed",
-                      "allow_reviewed_content", "gate_required_checks",
-                      "require_diff_review")
-
-
 def load_gate_config():
-    """Per-repo gate trust settings, {bare repo name: {field: value}}.
+    """The gate's registry: {bare repo name: {field: value}}, plus the fleet's
+    defaults under FLEET. Read one repo's settings with gate_config(), which
+    also answers for a repo the registry does not list.
 
       may_skip                required check names that may pass as `skipped`
                               (a path-filtered job). Absent: a skipped
@@ -855,25 +879,29 @@ def load_gate_config():
                               rule still applies. Absent: it routes to a human.
       allow_reviewed_content  true: the same for a PR the content veto stops.
                               Only read where allow_reviewed is also true.
-      require_diff_review     true: a PR merging on its allowlisted shape also
-                              needs a `merge-gate/diff-review` commit status of
+      require_diff_review     a PR merging on its allowlisted shape also needs
+                              a `merge-gate/diff-review` commit status of
                               `success` on the exact head. Never satisfies the
-                              reviewed path. May also be set once under the
-                              registry's top-level `defaults:`; a repo's own
-                              value wins. Absent: the shape is enough.
+                              reviewed path. Owed unless the repo says a
+                              literal `false`, or it says nothing and the
+                              registry's top-level `defaults:` says `false`.
       merge_gate_ack_reverts  revert commit SHAs a human has looked at. A
                               pause raised by a detected revert clears only
                               when its SHA is listed here.
 
-    Forgiving in the same way as load_data_dirs and for the same reason: a
-    missing file or missing PyYAML yields {}, and every field's absent value
-    is the strict one, so degrading can never loosen the gate.
+    Forgiving in the same way as load_data_dirs: a missing file or missing
+    PyYAML yields {}, which gate_config() reads as no repo having an entry.
+    That grants nothing and owes the diff review, so degrading cannot loosen
+    the gate.
     """
     try:
-        entries = parse_repos_yml()
+        doc = _repos_doc()
     except (OSError, SystemExit):
         return {}
-    return {k: {f: e[f] for f in GATE_CONFIG_FIELDS} for k, e in entries.items()}
+    defaults = _fleet_defaults(doc)
+    return {**{k: gate_fields(body, defaults)
+               for k, body in (doc.get("repos") or {}).items()},
+            FLEET: defaults}
 
 
 # ---------------------------------------------------------------------------

@@ -96,12 +96,14 @@ reads `mixed (reviewed); green: …`.
 ## The diff review
 
 The allowlist answers "is this diff safe by its shape", and nobody reads a
-shaped PR before it merges. A repo may ask for one reader anyway:
-`require_diff_review: true` in `repos.yml`, per repo or once under the
-top-level `defaults:` (the only gate field a default can set, since it only
-adds a condition; a repo's own `false` wins). Then a PR merging **on its
-shape** also needs the newest `merge-gate/diff-review` commit status on the
-judged head to be `success`. Missing, `pending`, `failure` or `error` routes
+shaped PR before it merges. So the gate asks for one reader: a PR merging
+**on its shape** also needs the newest `merge-gate/diff-review` commit
+status on the judged head to be `success`. That holds for every repo,
+whether `repos.yml` lists it or not, until the registry says a literal
+`require_diff_review: false`: in the repo's entry, or once under the
+top-level `defaults:` for every repo that does not say (the only gate field
+a default can set). A fleet with nothing posting that status sets the
+default to `false`; without it, no shaped PR merges. Missing, `pending`, `failure` or `error` routes
 it with that reason (`lockfile-only; green, but merge-gate/diff-review is not
 posted at 1a2b3c4d`); an unreadable status is no verdict, never a pass.
 
@@ -319,9 +321,11 @@ reads `data_dir` (opt-in data paths), `may_skip` (required checks that may
 pass as skipped), `correctness_checks` (check names that are gates despite
 their names), `merge_gate_max_per_day`, `merge_gate_paused` and
 `merge_gate_ack_reverts`, `allow_tests_only`, `require_verify_evidence`,
-`verify_workflow`, `allow_reviewed`, `allow_reviewed_content` and
-`gate_required_checks`.
-Every absent field is the strict value. The
+`verify_workflow`, `allow_reviewed`, `allow_reviewed_content`,
+`gate_required_checks`, `max_fix_attempts` and `require_diff_review`.
+A repo with no entry reads exactly as an entry with nothing set, and nothing
+set grants nothing: no opt-in, no skippable or declared check, and the diff
+review is owed. A missing or unreadable `repos.yml` reads the same way. The
 merge policy itself is constants at the top of `classify_pr.py`, and
 changing what merges is a one-line, deliberate edit.
 

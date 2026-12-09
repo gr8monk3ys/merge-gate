@@ -799,3 +799,19 @@ leaves the gate exactly where 0.12 left it. For the same reason it is the
 one gate field the registry's `defaults:` may set for every repo at once:
 a default that can only add a condition cannot open anything by accident.
 
+### 44. Being left out of the registry is not a setting (unreleased).
+
+An audit of 0.13.0 found the fleet default for the diff review reached only
+the repos the registry listed. The gate sweeps every live repo its owners
+have, so a repo nobody had registered yet merged its Dependabot PRs on shape
+alone, in a fleet that had asked for a reader on all of them. The registry's
+own docstring said an absent field was always the strict one; for this field
+the absent value was "not required", and an absent entry skipped the default
+too. Now one function turns an entry into settings and an unlisted repo is
+that function on an empty entry, so the two cannot drift. The diff review is
+owed until someone writes `false`: a registry that goes missing, or a
+default that gets deleted, leaves the gate where it was or stricter. The
+exception is the operator's own. Under a `defaults:` of `false`, a repo's
+`true` is what holds it, and removing that line does release it.
+`require_verify_evidence`, a pause and the caps stay brakes a repo adds:
+requiring evidence from repos that upload none would stop every merge.

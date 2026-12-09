@@ -15,8 +15,10 @@ DIFF = "merge-gate/diff-review"
 
 
 def _evaluate(monkeypatch, cfg, *, diff=None, review=None, paths=("uv.lock",),
-              runs=None, pr=None):
+              runs=None, pr=None, registry=None):
     """Judge PR #7 on o/r in a real run; returns (sweep, writes, reads).
+
+    `cfg` is o/r's own entry; `registry` replaces the whole registry instead.
 
     `diff` / `review` answer the two status reads; None serves no answer, so
     a read the gate should not make fails the test."""
@@ -34,22 +36,25 @@ def _evaluate(monkeypatch, cfg, *, diff=None, review=None, paths=("uv.lock",),
     monkeypatch.setattr(mg, "DRY_RUN", False)
     monkeypatch.setattr(mg, "sh", lambda *a: writes.append(a) or (0, "", ""))
     s = mg.Sweep()
-    mg._evaluate(pr or _bot_pr(), "o/r", 7, {}, s, mg.RepoCache({"r": cfg}))
+    mg._evaluate(pr or _bot_pr(), "o/r", 7, {}, s,
+                 mg.RepoCache({"r": cfg} if registry is None else registry))
     return s, writes, reads
 
 
-def test_the_opt_in_is_literal_true_only(tmp_path, monkeypatch):
+def test_only_a_literal_false_declines_the_diff_review(tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     y = tmp_path / "repos.yml"
     y.write_text("repos:\n"
                  "  a: { require_diff_review: true }\n"
-                 "  b: { require_diff_review: 'yes' }\n"
-                 "  c: {}\n")
+                 "  b: { require_diff_review: 'no' }\n"
+                 "  c: {}\n"
+                 "  d: { require_diff_review: false }\n")
     monkeypatch.setenv("GATE_REPOS_YML", str(y))
     cfg = cp.load_gate_config()
     assert cfg["a"]["require_diff_review"] is True
-    assert cfg["b"]["require_diff_review"] is False
-    assert cfg["c"]["require_diff_review"] is False
+    assert cfg["b"]["require_diff_review"] is True
+    assert cfg["c"]["require_diff_review"] is True
+    assert cfg["d"]["require_diff_review"] is False
 
 
 def test_a_fleet_default_applies_and_a_repo_may_decline_it(tmp_path, monkeypatch):
@@ -75,8 +80,33 @@ def test_no_other_field_reads_the_defaults(tmp_path, monkeypatch):
     assert cfg["a"]["allow_reviewed"] is False and cfg["a"]["allow_tests_only"] is False
 
 
-def test_without_the_opt_in_a_shape_merges_and_no_diff_review_is_read(monkeypatch):
-    s, writes, reads = _evaluate(monkeypatch, {})
+def test_an_unregistered_repo_owes_the_diff_review_the_fleet_requires(tmp_path, monkeypatch):
+    """o/r has no entry. The registry's default is not a property of the
+    entries it happens to list: it merged on its shape alone."""
+    pytest.importorskip("yaml")
+    y = tmp_path / "repos.yml"
+    y.write_text("defaults:\n  require_diff_review: true\nrepos:\n  a: {}\n")
+    monkeypatch.setenv("GATE_REPOS_YML", str(y))
+    s, writes, reads = _evaluate(monkeypatch, None, diff="", registry=cp.load_gate_config())
+    assert _merges(writes) == []
+    assert s.review[0][2] == f"lockfile-only; green, but {DIFF} is not posted at h7"
+
+
+@pytest.mark.parametrize("registry", [{}, {"a": {}}, {"r": {}}, {"r": None}])
+def test_an_absent_field_or_entry_owes_the_diff_review(monkeypatch, registry):
+    s, writes, reads = _evaluate(monkeypatch, None, diff="", registry=registry)
+    assert _merges(writes) == []
+    assert any(DIFF in r for r in reads)
+
+
+def test_a_fleet_default_of_false_reaches_an_unregistered_repo(monkeypatch):
+    s, writes, reads = _evaluate(monkeypatch, None,
+                                 registry={cp.FLEET: {"require_diff_review": False}})
+    assert len(_merges(writes)) == 1
+
+
+def test_a_repo_that_declines_merges_on_its_shape_and_no_diff_review_is_read(monkeypatch):
+    s, writes, reads = _evaluate(monkeypatch, {"require_diff_review": False})
     assert len(_merges(writes)) == 1
     assert not any(DIFF in r for r in reads)
     assert ledger.read()[0][0]["diff_review"] is None

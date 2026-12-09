@@ -6,6 +6,15 @@
 # field can never yield that shape.
 #
 # Keys are bare repo names (no owner); ownership comes from GATE_OWNERS.
+#
+# A repo with no entry here reads as an entry with nothing set.
+
+# The one gate field that may be set for every repo at once, listed below or
+# not. Without this line every shaped merge needs a `merge-gate/diff-review`
+# status; say `false` if nothing in your fleet posts one.
+defaults:
+  require_diff_review: false
+
 repos:
   my-scraper:
     data_dir: ["data", "output"]
@@ -36,7 +45,8 @@ repos:
     allow_reviewed_content: false
     # A PR merging on its allowlisted shape also needs a `merge-gate/diff-review`
     # commit status of `success` on its head. It never satisfies allow_reviewed.
-    require_diff_review: false
+    # Owed unless this, or `defaults:` above, says a literal false.
+    require_diff_review: true
     # Check-run names the gate requires where GitHub reports no required
     # checks (a private repo on a free plan cannot have branch protection).
     gate_required_checks: []
