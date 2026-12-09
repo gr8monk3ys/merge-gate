@@ -799,7 +799,7 @@ leaves the gate exactly where 0.12 left it. For the same reason it is the
 one gate field the registry's `defaults:` may set for every repo at once:
 a default that can only add a condition cannot open anything by accident.
 
-### 44. Being left out of the registry is not a setting (unreleased).
+### 44. Being left out of the registry is not a setting (0.15.0).
 
 An audit of 0.13.0 found the fleet default for the diff review reached only
 the repos the registry listed. The gate sweeps every live repo its owners
@@ -816,7 +816,7 @@ exception is the operator's own. Under a `defaults:` of `false`, a repo's
 `require_verify_evidence`, a pause and the caps stay brakes a repo adds:
 requiring evidence from repos that upload none would stop every merge.
 
-### 45. A name is not a repo (unreleased).
+### 45. A name is not a repo (0.15.0).
 
 The same audit: the registry is keyed by bare name and the gate asked it by
 bare name, while the fleet spans a user and an org that each have a `ui`.
@@ -831,7 +831,7 @@ gives no verdict, which costs one line in the registry to clear. A key
 cannot yet name `owner/repo`, so two repos of one name cannot both have an
 entry; the one without reads as unregistered.
 
-### 46. In a native repo the gate arms; GitHub merges (unreleased).
+### 46. In a native repo the gate arms; GitHub merges (0.15.0).
 
 Branch protection that requires `merge-gate/review` made the gate useless in
 the repos that had it: the gate graded its own review context as a check

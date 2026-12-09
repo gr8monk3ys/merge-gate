@@ -3,7 +3,7 @@
 Releases before 0.9.0 are described by their commit and PR messages;
 `DECISIONS.md` tells why each rule exists.
 
-## Unreleased
+## 0.15.0 — native auto-merge; strict, owner-qualified registry
 
 ### Added
 
