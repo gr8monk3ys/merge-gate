@@ -317,6 +317,33 @@ def check_runs(repo, sha):
     return runs
 
 
+# A commit status's state, as the check-run conclusion grade_checks() reads.
+_STATUS_CONCLUSION = {"success": "success", "pending": None}
+
+
+def commit_statuses(repo, sha):
+    """{context: a check-run-shaped record} for the newest commit status of
+    each context on `sha` (GitHub's combined status). Raises ReadFailed.
+
+    A required context is satisfied by a check-run OR a commit status of
+    that name; an external CI, a deploy preview or a reviewer posts the
+    second kind."""
+    out = sh_strict("api", f"repos/{repo}/commits/{sha}/status?per_page=100",
+                    "--paginate", "--jq", "[.statuses[]|{context,state}]")
+    if out is None:
+        raise ReadFailed(f"{repo}: statuses not found for {sha[:8]}")
+    found = {}
+    try:
+        for page in _parse_pages(out):
+            for s_ in page:
+                found.setdefault(s_["context"], {
+                    "status": s_["state"], "app": None,
+                    "conclusion": _STATUS_CONCLUSION.get(s_["state"], "failure")})
+    except (ValueError, TypeError, KeyError):
+        raise ReadFailed(f"{repo}: unparseable statuses for {sha[:8]}")
+    return found
+
+
 def _run_age(run):
     """Sort key: newer runs sort higher. completed_at, else started_at (an
     in-flight re-run has no completed_at yet), then id as the tiebreak --
@@ -444,6 +471,9 @@ class State:
         self.branch_head: str | None = None       # where base was when read
         self.base_red: list = []                  # correctness checks red on base
         self.registry_required = False            # required came from repos.yml
+        # native_auto_merge: does GitHub itself require REVIEW_CONTEXT on
+        # this base? Only that stops a later push merging on an old review.
+        self.review_enforced = False
 
     @property
     def correctness(self):
@@ -532,6 +562,13 @@ def read_state(repo, number, cache=None, stop=None, cfg=None):
     if not st.required:
         st.required = list(cfg.get("gate_required_checks") or [])
         st.registry_required = bool(st.required)
+    elif cfg.get("native_auto_merge"):
+        # The gate's own review contexts are verdicts it reads further on,
+        # not CI: graded as checks they are "not run" until a reviewer
+        # posts, and the reviewers' queue is the PRs that got past here.
+        st.review_enforced = REVIEW_CONTEXT in st.required
+        st.required = [c for c in st.required
+                       if c not in (REVIEW_CONTEXT, DIFF_REVIEW_CONTEXT)]
     if not st.required or not st.correctness:
         return st
 
@@ -546,7 +583,11 @@ def read_state(repo, number, cache=None, stop=None, cfg=None):
     bail_if(stop)
     # An empty list here is a real answer: no check has reported yet. That
     # lands in judge() as "required check(s) not run", which blocks.
-    grade_checks(st, latest_by_name(check_runs(repo, sha)))
+    latest = latest_by_name(check_runs(repo, sha))
+    if any(c not in latest for c in st.required):
+        bail_if(stop)
+        latest = {**commit_statuses(repo, sha), **latest}
+    grade_checks(st, latest)
     if st.missing or st.failed or st.pending or st.skipped:
         return st
 
@@ -585,6 +626,10 @@ def judge(st, moved=frozenset()):
         return None, "DRAFT — cannot merge until marked ready"
     if not st.allow_auto:
         return None, "repo has auto-merge disabled (no real test gate)"
+    if (st.cfg or {}).get("native_auto_merge") and not st.review_enforced:
+        return None, (f"{DRIFT} — native_auto_merge is on but {st.base} does not "
+                      f"require {REVIEW_CONTEXT}: an arm would outlive the "
+                      "review it was granted on")
     # allow_auto_merge is Phase 1's assertion that a real test gate exists.
     # When the required checks do not bear that out, the assertion has
     # drifted: fraud-stream's lone required `security-baseline` is green on
@@ -675,6 +720,9 @@ class Sweep:
 
     def __init__(self, record=True):
         self.armed, self.review, self.skipped = [], [], []
+        # The rows of `armed` that are an arm for GitHub's auto-merge
+        # (native_auto_merge), not a merge the gate performed.
+        self.native = []
         self.stale, self.failed = [], []
         self.drift = []      # auto-merge on, no correctness gate: see DRIFT
         self.held = []       # green, but a circuit breaker said not now
@@ -737,6 +785,8 @@ class Reading:
         self.mergeable = False             # allowlisted shape, no content veto
         self.why: str | None = None        # review reason, when not mergeable
         self.armed = False                 # GitHub has an arm on this PR
+        self.cfg: dict = {}                # the repo's gate settings
+        self.native = False                # cfg native_auto_merge
         self.state: State | None = None    # read when mergeable
         self.paths: list | None = None     # changed paths; None = unreadable
         self.source = pr_source(pr)        # dependabot | loop | other
@@ -771,6 +821,7 @@ def _read(pr, repo, num, cache=None, stop=None):
     cache = cache if cache is not None else RepoCache()
     cfg = cache.config(repo)
     r = Reading(pr, repo, num)
+    r.cfg, r.native = cfg, cfg["native_auto_merge"]
     bail_if(stop)
     paths = r.paths = changed_paths(repo, num)
     title, body = r.title, pr.get("body", "") or ""
@@ -887,6 +938,14 @@ def _read(pr, repo, num, cache=None, stop=None):
             bail_if(stop)
             r.diff_review = review_state(repo, r.state.sha, DIFF_REVIEW_CONTEXT)
 
+    # In a native repo GitHub requires REVIEW_CONTEXT of every PR, so the
+    # gate does too before it arms one: whichever reviewer the PR went to
+    # posts it. Read like the others, for the judged head, once green.
+    if (r.mergeable and r.native and r.review is None
+            and r.state.branch_head is not None):
+        bail_if(stop)
+        r.review = review_state(repo, r.state.sha)
+
     # Where the required checks are only declared (gate_required_checks),
     # GitHub enforces nothing, so a PR that edits CI could redefine what it is
     # judged by. Read from the compare of exactly base...head, the range
@@ -975,6 +1034,22 @@ def active_pauses(rows, repo, acked=()):
             if not any(_sha_match(p.get("revert_sha"), a) for a in acked or ())]
 
 
+def pause_reason(repo, cfg, s, base):
+    """Why nothing may merge in `repo` at all right now, or None: the
+    registry paused it, or a revert of a gate merge is unacknowledged."""
+    if cfg.get("merge_gate_paused"):
+        return f"{HELD} — PAUSED by repos.yml (merge_gate_paused: true)"
+    paused = active_pauses(s.rows(), repo, cfg.get("merge_gate_ack_reverts"))
+    if paused:
+        p = paused[-1]
+        return (f"{HELD} — PAUSED: {p.get('revert_sha', '?')[:12]} on "
+                f"{p.get('base_ref') or base} reverts gate merge "
+                f"{(p.get('reverted_sha') or '?')[:12]} (#{p.get('pr')}); add "
+                f"{p.get('revert_sha', '?')[:12]} to merge_gate_ack_reverts in "
+                "repos.yml to resume")
+    return None
+
+
 def breaker_reason(st, s, now=None):
     """Why a green, allowlisted PR must still not merge now, or None.
 
@@ -985,23 +1060,20 @@ def breaker_reason(st, s, now=None):
     """
     now = now or dt.datetime.now(dt.timezone.utc)
     repo, cfg = st.repo, st.cfg or {}
-    if cfg.get("merge_gate_paused"):
-        return f"{HELD} — PAUSED by repos.yml (merge_gate_paused: true)"
-    rows = s.rows()
-    paused = active_pauses(rows, repo, cfg.get("merge_gate_ack_reverts"))
+    paused = pause_reason(repo, cfg, s, st.base)
     if paused:
-        p = paused[-1]
-        return (f"{HELD} — PAUSED: {p.get('revert_sha', '?')[:12]} on "
-                f"{p.get('base_ref') or st.base} reverts gate merge "
-                f"{(p.get('reverted_sha') or '?')[:12]} (#{p.get('pr')}); add "
-                f"{p.get('revert_sha', '?')[:12]} to merge_gate_ack_reverts in "
-                "repos.yml to resume")
+        return paused
+    rows = s.rows()
     if repo in s.unscanned:
         return (f"{HELD} — could not scan {st.base} for reverts of gate merges "
                 "this sweep (GitHub did not answer)")
     limit = max_per_day(cfg)
     since = now - dt.timedelta(hours=24)
+    # Arms count by PR: one still waiting is recorded again each sweep, and
+    # a PR is never a reason to hold itself.
+    arms = ledger.real_merges(rows, repo, since=since, decisions=(ledger.ARMED,))
     done = (len(ledger.real_merges(rows, repo, since=since))
+            + len({a.get("pr") for a in arms} - {st.number})
             + sum(1 for row in s.armed if row[0] == repo))
     if done >= limit:
         return (f"{HELD} — merge rate: {done} gate merge(s) in {repo} in the "
@@ -1057,7 +1129,7 @@ def detect_reverts(rows, now=None, read=branch_commits):
     """
     now = now or dt.datetime.now(dt.timezone.utc)
     since = now - dt.timedelta(days=REVERT_LOOKBACK_DAYS)
-    merges = ledger.real_merges(rows, since=since)
+    merges = ledger.real_merges(rows, since=since, decisions=ledger.LANDED)
     seen = {(p.get("repo"), p.get("revert_sha")) for p in ledger.pauses(rows)}
     targets = {}
     for m in merges:
@@ -1414,7 +1486,8 @@ def ledger_row(r, decision, reason, merge_commit_sha=None):
         "base_sha": st.base_sha if st else getattr(r, "base_sha", None),
         "checks": list(st.checks) if st else [],
         "green_by_skip": bool(st.green_by_skip) if st else False,
-        # The review status read at head_sha, on the reviewed path only.
+        # The review status read at head_sha: on the reviewed path, and for
+        # every green PR in a native_auto_merge repo.
         "review": getattr(r, "review", None),
         # The diff-review status read at head_sha, where the repo requires one.
         "diff_review": getattr(r, "diff_review", None),
@@ -1452,9 +1525,29 @@ def _merge_commit_sha(repo, num):
     return out if code == 0 and out and out != "null" else None
 
 
+def _merged_sha(repo, num):
+    """The commit an arm's merge put on the base, or None while the PR is
+    still open: an arm on a PR with nothing left to wait for merges at once.
+    Best-effort, like _merge_commit_sha. `.merged` is read too because an
+    open PR's merge_commit_sha is GitHub's test merge, not a merge."""
+    code, out, _ = sh("api", f"repos/{repo}/pulls/{num}",
+                      "--jq", ".merged,.merge_commit_sha")
+    lines = (out or "").split()
+    return lines[1] if code == 0 and len(lines) == 2 and lines[0] == "true" else None
+
+
 def _disarm(repo, num):
     if not DRY_RUN:
         sh("pr", "merge", str(num), "--repo", repo, "--disable-auto")
+
+
+def _retire(r, why):
+    """`why`, after removing a native repo's standing arm the gate has a
+    reason not to stand behind. (Elsewhere every arm is already retired.)"""
+    if not (r.native and r.armed):
+        return why
+    _disarm(r.repo, r.num)
+    return f"{why} — DISARMED"
 
 
 def _decide(r, s):
@@ -1465,8 +1558,33 @@ def _decide(r, s):
     is written to. Raises ReadFailed from the one read it performs itself --
     the base re-check before a real merge -- so main() can file the PR as
     unread rather than decided.
+
+    In a `native_auto_merge` repo GitHub's auto-merge is the merge step.
+    Where this would merge, it arms the judged head instead, and only once
+    REVIEW_CONTEXT has passed on that head. A standing arm (a reviewer's,
+    the owner's, an earlier sweep's) is left alone while the PR waits on
+    something GitHub itself enforces or the fleet chose to stop enforcing
+    there: checks not green yet, the review not posted on this head, a
+    conflict, a base that moved, a shape off the allowlist. Every other
+    reason not to merge removes it and ends in DISARMED:
+
+      paused repo, revert pause   any armed PR, whatever state it is in
+      could not scan for reverts, daily cap, red base, ledger not writable,
+      failed verify evidence      once the PR is green
+      REVIEW_CONTEXT not required on the base (DRIFT)
+
+    The daily cap counts the gate's arms with its merges. Nothing the gate
+    holds a merge for is skipped for its own arm.
     """
     repo, num, pr = r.repo, r.num, r.pr
+
+    if r.native and r.armed:
+        # An armed PR merges by itself the moment its checks pass, so a
+        # pause cannot wait for the PR to be green before it is applied.
+        paused = pause_reason(repo, r.cfg, s, r.base_ref)
+        if paused:
+            _file(s, "held", r, _retire(r, paused), ledger.HELD)
+            return
 
     if not r.mergeable:
         why = r.why
@@ -1474,7 +1592,7 @@ def _decide(r, s):
         # armed outside the allowlist will still land on its own. pr-shepherd
         # used to arm by eye and re-armed one private repo's #4 (mixed, 10
         # files) within two days of it being disarmed by hand.
-        if r.armed:
+        if r.armed and not r.native:
             why += " — DISARMED (was armed outside the allowlist)"
             _disarm(repo, num)
         _file(s, "review", r, why, ledger.ROUTED)
@@ -1486,7 +1604,7 @@ def _decide(r, s):
     # the same PR at 02:21:49, and auto-merge landed it at 02:23:59. 130
     # seconds from rewrite to merge; no loop cadence polices that window.
     # The gate now merges exactly the commit it judged, or nothing.
-    if r.armed:
+    if r.armed and not r.native:
         _disarm(repo, num)
 
     st = r.state
@@ -1495,7 +1613,7 @@ def _decide(r, s):
 
     if green is None:
         if detail.startswith(DRIFT):
-            _file(s, "drift", r, detail, ledger.DRIFT)
+            _file(s, "drift", r, _retire(r, detail), ledger.DRIFT)
         else:
             _file(s, "skipped", r, detail, ledger.SKIPPED)
         return
@@ -1518,16 +1636,22 @@ def _decide(r, s):
               f"{r.diff_review or 'not posted'} at {sha[:8]}", ledger.ROUTED)
         return
 
+    if green and r.native and r.review != "success":
+        _file(s, "review", r,
+              f"{r.shape}; green, but {REVIEW_CONTEXT} is "
+              f"{r.review or 'not posted'} at {sha[:8]}", ledger.ROUTED)
+        return
+
     if green and r.evidence_why:
         # Green, but CI's own counts say a test failed, a stage vanished or
         # (tests-only) fewer tests ran: a human reads that, not the gate.
-        _file(s, "review", r, r.evidence_why, ledger.ROUTED)
+        _file(s, "review", r, _retire(r, r.evidence_why), ledger.ROUTED)
         return
 
     if green:
         held = breaker_reason(st, s)
         if held:
-            _file(s, "held", r, held, ledger.HELD)
+            _file(s, "held", r, _retire(r, held), ledger.HELD)
             return
 
     if green and not DRY_RUN:
@@ -1559,6 +1683,27 @@ def _decide(r, s):
             _file(s, "stale", r, detail, ledger.STALE)
         else:
             _file(s, "review", r, fix_cap_reason(st, s, detail), ledger.ROUTED)
+        return
+
+    if r.native:
+        # GitHub merges, and only a head carrying every required context,
+        # REVIEW_CONTEXT among them (review_enforced). A later push by
+        # someone with write access keeps the arm but lands on a commit with
+        # no statuses, so it waits for a new review; --match-head-commit
+        # refuses the arm itself if the head already moved.
+        if not r.armed and not DRY_RUN:
+            code, _, err = sh("pr", "merge", str(num), "--repo", repo, "--auto",
+                              "--squash", "--match-head-commit", sha)
+            if code != 0:
+                _file(s, "skipped", r, f"arm refused: {err[:60]}", ledger.SKIPPED)
+                return
+        _file(s, "armed", r,
+              f"{r.shape}{' (reviewed)' if r.review_required else ''}; {detail}",
+              ledger.WOULD_ARM if DRY_RUN else ledger.ARMED,
+              None if DRY_RUN else _merged_sha(repo, num))
+        s.native.append(s.armed[-1])
+        # As below: assume the arm lands, so one PR per base per sweep.
+        s.moved.add((repo, base))
         return
 
     if not DRY_RUN:
@@ -1692,26 +1837,19 @@ def sweep(deadline=None, clock=time.monotonic, workers=None, record=True):
     return s
 
 
-def main():
-    print(f"=== merge_gate :: {'REPORT ONLY' if DRY_RUN else 'APPLYING'} ===\n")
-    if not DRY_RUN:
-        try:
-            ledger.require_writable()
-        except ledger.LedgerError as exc:
-            print(f"⚠ {exc}\nRefusing to merge without a merge record. "
-                  f"Exit {EXIT_NO_LEDGER}.")
-            return EXIT_NO_LEDGER
-    budget = os.environ.get("SWEEP_BUDGET_SECONDS", "").strip()
-    deadline = (time.monotonic() + float(budget)) if budget else None
-    s = sweep(deadline)
-
+def report(s):
+    """Print the sweep's verdicts, section by section, then the totals."""
     def dump(title, rows):
         print(f"=== {title} ({len(rows)}) ===")
         for repo, num, why, t in rows:
             print(f"  {repo}#{num:<4} {t[:52]:<52} :: {why}")
         print()
 
-    dump("MERGED at judged head" if not DRY_RUN else "WOULD MERGE (judged head)", s.armed)
+    dump("MERGED at judged head" if not DRY_RUN else "WOULD MERGE (judged head)",
+         [row for row in s.armed if row not in s.native])
+    if s.native:
+        dump("ARMED for GitHub auto-merge at judged head" if not DRY_RUN
+             else "WOULD ARM (GitHub auto-merge, judged head)", s.native)
     # Green, allowlisted, and waiting only for dependabot to rebase onto the
     # base that moved -- this sweep or earlier. Not a review item: nothing
     # here needs a human, and the next sweep after the rebase merges it.
@@ -1726,13 +1864,30 @@ def main():
     if s.failed:
         dump("NO VERDICT — GitHub did not answer (retry; not a finding)", s.failed)
 
+    print(f"merged={len(s.armed) - len(s.native)} armed={len(s.native)} "
+          f"stale={len(s.stale)} review={len(s.review)} "
+          f"skipped={len(s.skipped)} drift={len(s.drift)} held={len(s.held)} "
+          f"no_verdict={len(s.failed)}")
+
+
+def main():
+    print(f"=== merge_gate :: {'REPORT ONLY' if DRY_RUN else 'APPLYING'} ===\n")
+    if not DRY_RUN:
+        try:
+            ledger.require_writable()
+        except ledger.LedgerError as exc:
+            print(f"⚠ {exc}\nRefusing to merge without a merge record. "
+                  f"Exit {EXIT_NO_LEDGER}.")
+            return EXIT_NO_LEDGER
+    budget = os.environ.get("SWEEP_BUDGET_SECONDS", "").strip()
+    deadline = (time.monotonic() + float(budget)) if budget else None
+    s = sweep(deadline)
+    report(s)
+
     if not DRY_RUN:
         for repo, num, _, _ in s.review:
             sh("pr", "edit", str(num), "--repo", repo, "--add-label", NEEDS_REVIEW)
 
-    print(f"merged={len(s.armed)} stale={len(s.stale)} review={len(s.review)} "
-          f"skipped={len(s.skipped)} drift={len(s.drift)} held={len(s.held)} "
-          f"no_verdict={len(s.failed)}")
     if s.failed:
         # Loud, because a partial sweep that looks complete is how a drained
         # queue gets reported while a fifth of it was never examined.

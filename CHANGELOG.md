@@ -3,7 +3,28 @@
 Releases before 0.9.0 are described by their commit and PR messages;
 `DECISIONS.md` tells why each rule exists.
 
-## Unreleased
+## 0.15.0 — native auto-merge; strict, owner-qualified registry
+
+### Added
+
+- **`native_auto_merge: true` (per repo) lets GitHub's auto-merge do the
+  merging.** Where the gate would have merged, it arms the judged head
+  (`--auto --squash --match-head-commit`) once `merge-gate/review` is
+  `success` on it, and records `ARMED` / `WOULD_ARM` with the head SHA. Its
+  two review contexts are left out of the required checks it grades, so a
+  PR whose protection requires `merge-gate/review` reaches the `green, but
+  merge-gate/review is not posted` line instead of `required check(s) not
+  run`. A standing arm is kept unless a brake applies; then it is removed
+  and the line ends `DISARMED` (the README has the table). The base must
+  require `merge-gate/review`, or the repo is DRIFT. The daily cap and the
+  revert scan count arms with merges. The report gains an `ARMED` section
+  and `armed=` in the totals line; `merged=` no longer includes arms. Off
+  by default: without the field nothing changes.
+- `gate_ledger.real_merges(..., decisions=LANDED)` includes arms; without
+  the argument it still returns merges only.
+- The REST transport models `pr merge --auto` (GraphQL
+  `enablePullRequestAutoMerge`, with the head it was given) and the status
+  read `review_state()` issues.
 
 ### Changed
 
@@ -35,6 +56,12 @@ Releases before 0.9.0 are described by their commit and PR messages;
 
 ### Fixed
 
+- **A required check reported as a commit status is read.** Required
+  contexts were looked up among check-runs only, so one satisfied by a
+  commit status (an external CI, a deploy check) read `required check(s)
+  not run` for good. Where a required context has no check-run, the gate now
+  reads the commit's combined status: `success` passes, `pending` is still
+  running, anything else is red.
 - **`data_dir` is a gate setting like the rest.** It is read through
   `gate_config()`, so it follows the owner rule above. `_read`, `_evaluate`
   and `sweep` no longer carry a separate bare-name `data_dirs` map.

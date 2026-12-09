@@ -268,6 +268,16 @@ def jq(expr, doc):
         return [[_path_get(i, path) for i in items
                  if isinstance(i, dict) and i.get(field) == want]]
 
+    # [.[] | select(.k == "v")][0].f // ""  -- the newest status of one context
+    m = re.fullmatch(r'\[\s*\.\[\]\s*\|\s*select\(\s*\.(\w+)\s*==\s*"([^"]*)"\s*\)\s*\]'
+                     r'\[0\]\.([\w.]+)\s*//\s*""', e)
+    if m:
+        field, want, path = m.groups()
+        hits = [i for i in (doc if isinstance(doc, list) else [])
+                if isinstance(i, dict) and i.get(field) == want]
+        got = _path_get(hits[0], path) if hits else None
+        return ["" if got in (None, False) else got]
+
     # [.a[]|{x,y,alias:.z}]  -- check-runs / workflow-runs projections
     m = re.fullmatch(r'\[\s*\.(\w+)\[\]\s*\|\s*\{(.+?)\}\s*\]', e)
     if m:
@@ -602,8 +612,24 @@ def _cmd_pr_write(args):
 
         method = ("squash" if "--squash" in args else
                   "rebase" if "--rebase" in args else "merge")
-        payload = {"merge_method": method}
         sha = _flag(args, "--match-head-commit")
+        if "--auto" in args:
+            # An arm outlives the read that granted it, so it is only ever
+            # issued for one named head: GitHub refuses if the head moved.
+            if not sha:
+                raise Unsupported("pr merge --auto: only with --match-head-commit")
+            q = ("mutation($id:ID!,$sha:GitObjectID!,$method:PullRequestMergeMethod!){"
+                 "enablePullRequestAutoMerge(input:{pullRequestId:$id,"
+                 "expectedHeadOid:$sha,mergeMethod:$method}){clientMutationId}}")
+            status, parsed, err = _request("POST", "graphql", {
+                "query": q, "variables": {"id": _pr_node_id(repo, num), "sha": sha,
+                                          "method": method.upper()}})
+            if status >= 400:
+                return Result(1, "", err or "")
+            if parsed and parsed.get("errors"):
+                return Result(1, "", json.dumps(parsed["errors"])[:200])
+            return Result(0, "")
+        payload = {"merge_method": method}
         if sha:
             # GitHub refuses with 409 if the head moved. That refusal is the
             # entire judged-head guarantee -- it must reach the caller as a
@@ -911,12 +937,23 @@ def selftest():
             wrote += 1
         else:
             print(f"  FAIL disable-auto -> {m} {path}")
+        # --auto arms exactly the head it names, or it is not issued.
+        calls.clear()
+        rest_run(["gh", "pr", "merge", "7", "--repo", "o/r", "--auto", "--squash",
+                  "--match-head-commit", "abc123"])
+        m, path, body = calls[-1]
+        if ((m, path) == ("POST", "graphql")
+                and "enablePullRequestAutoMerge" in body["query"]
+                and body["variables"]["sha"] == "abc123"):
+            wrote += 1
+        else:
+            print(f"  FAIL auto -> {m} {path}")
     finally:
         globals()["_request"], globals()["_pr_node_id"] = real_request, real_node
-    print(f"selftest(writes): {wrote}/{len(writes) + 1} passed")
+    print(f"selftest(writes): {wrote}/{len(writes) + 2} passed")
 
     return (passed == len(checks) and unsupported == 3
-            and wrote == len(writes) + 1)
+            and wrote == len(writes) + 2)
 
 
 def difftest():

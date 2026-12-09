@@ -767,6 +767,7 @@ def gate_fields(body, defaults=None):
         "allow_reviewed_content": body.get("allow_reviewed_content") is True,
         "require_diff_review": body.get(
             "require_diff_review", defaults.get("require_diff_review")) is not False,
+        "native_auto_merge": body.get("native_auto_merge") is True,
         # The one workflow whose runs may supply a verify-report, by path
         # (".github/workflows/ci.yml"). Absent: no evidence, ever.
         "verify_workflow": (body.get("verify_workflow")
@@ -914,6 +915,14 @@ def load_gate_config():
                               reviewed path. Owed unless the repo says a
                               literal `false`, or it says nothing and the
                               registry's top-level `defaults:` says `false`.
+      native_auto_merge       true: GitHub's own auto-merge is the merge step
+                              here. The gate leaves its two review contexts
+                              out of the checks it grades, arms the judged
+                              head where it would have merged, and removes a
+                              standing arm only for a reason it prints (see
+                              merge_gate._decide). Needs `merge-gate/review`
+                              among the base's required status checks.
+                              Absent: the gate merges, and retires every arm.
       merge_gate_ack_reverts  revert commit SHAs a human has looked at. A
                               pause raised by a detected revert clears only
                               when its SHA is listed here.

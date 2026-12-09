@@ -45,10 +45,18 @@ SCHEMA = 1
 DEFAULT_PATH = os.path.join("~", ".local", "state", "fleet",
                             "merge-gate-ledger.jsonl")
 
-# Decisions a row can carry. MERGED is the only one the rate breaker counts,
-# and only with dry_run false: a report-only sweep merged nothing.
+# Decisions a row can carry. MERGED and ARMED are the ones the rate breaker
+# and the revert scan count, and only with dry_run false: a report-only sweep
+# merged and armed nothing.
 MERGED = "MERGED"
 WOULD_MERGE = "WOULD_MERGE"
+# native_auto_merge: the gate armed GitHub's auto-merge on `head_sha` (or
+# found it armed there and would have). GitHub performs the merge, so the
+# row carries `merge_commit_sha` only if the PR had merged when it was read.
+ARMED = "ARMED"
+WOULD_ARM = "WOULD_ARM"
+# What the gate put, or let GitHub put, on a base branch.
+LANDED = (MERGED, ARMED)
 STALE = "STALE"
 ROUTED = "ROUTED"
 SKIPPED = "SKIPPED"
@@ -150,11 +158,12 @@ def read(ledger_path=None):
     return rows, bad
 
 
-def real_merges(rows, repo=None, since=None):
-    """Rows recording a merge that actually happened (not a dry run)."""
+def real_merges(rows, repo=None, since=None, decisions=(MERGED,)):
+    """Rows recording a merge that actually happened (not a dry run). Pass
+    `decisions=LANDED` to include the heads the gate armed for GitHub."""
     out = []
     for r in rows:
-        if r.get("event", "verdict") != "verdict" or r.get("decision") != MERGED:
+        if r.get("event", "verdict") != "verdict" or r.get("decision") not in decisions:
             continue
         if r.get("dry_run"):
             continue
