@@ -36,7 +36,7 @@ def _evaluate(monkeypatch, cfg, *, diff=None, review=None, paths=("uv.lock",),
     monkeypatch.setattr(mg, "DRY_RUN", False)
     monkeypatch.setattr(mg, "sh", lambda *a: writes.append(a) or (0, "", ""))
     s = mg.Sweep()
-    mg._evaluate(pr or _bot_pr(), "o/r", 7, {}, s,
+    mg._evaluate(pr or _bot_pr(), "o/r", 7, s,
                  mg.RepoCache({"r": cfg} if registry is None else registry))
     return s, writes, reads
 
@@ -180,6 +180,6 @@ def test_a_dry_run_reports_the_same_routing(monkeypatch):
     writes = []
     monkeypatch.setattr(mg, "sh", lambda *a: writes.append(a) or (0, "", ""))
     s = mg.Sweep()
-    mg._evaluate(_bot_pr(), "o/r", 7, {}, s, mg.RepoCache({"r": {"require_diff_review": True}}))
+    mg._evaluate(_bot_pr(), "o/r", 7, s, mg.RepoCache({"r": {"require_diff_review": True}}))
     assert s.armed == [] and writes == []
     assert s.review[0][2] == f"lockfile-only; green, but {DIFF} is not posted at h7"

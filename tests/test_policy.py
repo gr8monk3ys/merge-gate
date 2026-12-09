@@ -487,8 +487,8 @@ def test_the_second_green_pr_in_a_repo_waits_for_the_next_sweep(monkeypatch):
     monkeypatch.setattr(mg, "sh_strict", _gh(_green_repo("base0")))
     monkeypatch.setattr(mg, "request_rebase", lambda *a: " — would request dependabot rebase")
     s = mg.Sweep()
-    mg._evaluate(_bot_pr(7), "o/r", 7, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
-    mg._evaluate(_bot_pr(7), "o/r", 7, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
+    mg._evaluate(_bot_pr(7), "o/r", 7, s, mg.RepoCache(NO_DIFF_REVIEW))
+    mg._evaluate(_bot_pr(7), "o/r", 7, s, mg.RepoCache(NO_DIFF_REVIEW))
     assert [r[1] for r in s.armed] == [7]
     assert len(s.stale) == 1 and s.review == []
     assert s.stale[0][2].startswith(mg.STALE_BASE)
@@ -507,7 +507,7 @@ def test_a_stale_loop_pr_routes_to_review_not_to_dependabot(monkeypatch):
           "author": {"login": "alice", "is_bot": False},
           "labels": [{"name": "automated"}], "headRefName": "fix/lockfile"}
     s = mg.Sweep()
-    mg._evaluate(pr, "o/r", 7, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
+    mg._evaluate(pr, "o/r", 7, s, mg.RepoCache(NO_DIFF_REVIEW))
     assert s.armed == [] and s.stale == []
     assert len(s.review) == 1 and s.review[0][2].startswith(mg.STALE_BASE)
 
@@ -548,7 +548,6 @@ def _stub_sweep(monkeypatch, prs, read=None, decide=None, enum=None):
     monkeypatch.setattr(mg, "enumerate_open_prs",
                         lambda deadline=None, clock=None, workers=None:
                         enum if enum is not None else _enum(prs))
-    monkeypatch.setattr(mg, "load_data_dirs", lambda: {})
     monkeypatch.setattr(mg, "load_gate_config", lambda: NO_DIFF_REVIEW)
     monkeypatch.setattr(mg, "is_loop_produced", lambda repo, num, pr: True)
     monkeypatch.setattr(mg, "_read", read or
@@ -568,7 +567,7 @@ def test_sweep_returns_the_verdicts_and_prints_nothing(monkeypatch, capsys):
 def test_sweep_files_unread_prs_separately_from_decided_ones(monkeypatch):
     """A PR GitHub never answered for has no verdict, and must not borrow the
     wording of one -- that is how a partial sweep reads as a drained queue."""
-    def boom(pr, repo, num, dd, cache=None, stop=None):
+    def boom(pr, repo, num, cache=None, stop=None):
         raise mg.ReadFailed("GitHub did not answer")
 
     _stub_sweep(monkeypatch, [_queued("o/a", 1)], read=boom)
@@ -590,7 +589,7 @@ def test_verdicts_are_filed_in_queue_order_whatever_order_reads_finish(monkeypat
     first green PR on a base is decided before the second is looked at."""
     import time as _time
 
-    def slow_first(pr, repo, num, dd, cache=None, stop=None):
+    def slow_first(pr, repo, num, cache=None, stop=None):
         if num == 1:
             _time.sleep(0.05)          # the first read finishes LAST
         return _Read(pr, repo, num)
@@ -724,7 +723,7 @@ def test_reads_in_flight_at_the_deadline_are_abandoned(monkeypatch):
     started = _threading.Event()
     outcome = {}
 
-    def read(pr, repo, num, dd, cache=None, stop=None):
+    def read(pr, repo, num, cache=None, stop=None):
         if num == 0:
             return _Read(pr, repo, num)
         started.set()
@@ -755,7 +754,7 @@ def test_reads_in_flight_at_the_deadline_are_abandoned(monkeypatch):
 def test_unread_prs_are_still_separate_from_unreached_ones(monkeypatch):
     """`failed` means GitHub did not answer; `unreached` means we never
     looked. Collapsing them would hide which one happened."""
-    def boom(pr, repo, num, dd, cache=None, stop=None):
+    def boom(pr, repo, num, cache=None, stop=None):
         raise mg.ReadFailed("GitHub did not answer")
 
     _stub_sweep(monkeypatch, [_queued("o/a", i) for i in range(3)], read=boom)
@@ -962,7 +961,7 @@ def test_repo_level_reads_happen_once_per_repo_per_sweep(monkeypatch):
     monkeypatch.setattr(mg, "request_rebase", lambda *a: "")
     s, cache = mg.Sweep(), mg.RepoCache(NO_DIFF_REVIEW)
     for n in (7, 7, 7):
-        mg._evaluate(_bot_pr(n), "o/r", n, {}, s, cache)
+        mg._evaluate(_bot_pr(n), "o/r", n, s, cache)
     per_repo = [c for c in calls if ".allow_auto_merge" in c
                 or "required_status_checks" in c or "branches/main" in c]
     assert len(per_repo) == 3           # one each, not one each per PR
@@ -1036,7 +1035,7 @@ def test_a_real_merge_rechecks_the_base_uncached_first(monkeypatch):
     merges = []
     monkeypatch.setattr(mg, "sh", lambda *a: merges.append(a) or (0, "", ""))
     s = mg.Sweep()
-    mg._evaluate(_bot_pr(7), "o/r", 7, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
+    mg._evaluate(_bot_pr(7), "o/r", 7, s, mg.RepoCache(NO_DIFF_REVIEW))
     assert merges == []                        # nothing merged
     assert s.armed == [] and len(s.stale) == 1
     assert "base1" in s.stale[0][2]
@@ -1049,7 +1048,7 @@ def test_a_dry_run_does_not_pay_for_the_recheck(monkeypatch):
     monkeypatch.setattr(mg, "changed_paths", lambda *a: ["uv.lock"])
     monkeypatch.setattr(mg, "DRY_RUN", True)
     s = mg.Sweep()
-    mg._evaluate(_bot_pr(7), "o/r", 7, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
+    mg._evaluate(_bot_pr(7), "o/r", 7, s, mg.RepoCache(NO_DIFF_REVIEW))
     assert len(s.armed) == 1 and seen["branches"] == 1
 
 
@@ -1069,7 +1068,6 @@ def test_writes_happen_on_the_calling_thread_never_in_a_reader(monkeypatch):
     monkeypatch.setattr(mg, "request_rebase", lambda *a: "")
     monkeypatch.setattr(mg, "DRY_RUN", False)
     monkeypatch.setattr(mg, "sh", lambda *a: threads.append(_threading.get_ident()) or (0, "", ""))
-    monkeypatch.setattr(mg, "load_data_dirs", lambda: {})
     monkeypatch.setattr(mg, "load_gate_config", lambda: NO_DIFF_REVIEW)
     monkeypatch.setattr(mg, "is_loop_produced", lambda repo, num, pr: True)
     # The same green PR three times over: _green_repo() answers for #7.

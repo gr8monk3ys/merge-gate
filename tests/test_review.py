@@ -32,7 +32,7 @@ def _evaluate(monkeypatch, cfg, *, review="success", paths=("src/x.py",),
     monkeypatch.setattr(mg, "DRY_RUN", False)
     monkeypatch.setattr(mg, "sh", lambda *a: writes.append(a) or (0, "", ""))
     s = mg.Sweep()
-    mg._evaluate(_loop_pr(), "o/r", 7, {}, s, mg.RepoCache({"r": cfg}))
+    mg._evaluate(_loop_pr(), "o/r", 7, s, mg.RepoCache({"r": cfg}))
     return s, writes
 
 
@@ -67,7 +67,7 @@ def test_without_the_opt_in_no_review_is_read_and_nothing_changes(monkeypatch):
     monkeypatch.setattr(mg, "DRY_RUN", False)
     monkeypatch.setattr(mg, "sh", lambda *a: writes.append(a) or (0, "", ""))
     s = mg.Sweep()
-    mg._evaluate(_loop_pr(), "o/r", 7, {}, s, mg.RepoCache({"r": {}}))
+    mg._evaluate(_loop_pr(), "o/r", 7, s, mg.RepoCache({"r": {}}))
     assert s.armed == [] and _merges(writes) == []
     assert s.review[0][2] == "shape=mixed"
     assert ledger.read()[0][0]["review"] is None
@@ -146,7 +146,7 @@ def test_a_tests_only_pr_in_a_repo_without_that_opt_in_takes_the_reviewed_path(m
     _with_review(monkeypatch, "success")
     writes = _real(monkeypatch)
     s = mg.Sweep()
-    mg._evaluate(pr, "o/r", 9, {}, s, mg.RepoCache({"r": {"allow_reviewed": True}}))
+    mg._evaluate(pr, "o/r", 9, s, mg.RepoCache({"r": {"allow_reviewed": True}}))
     assert len(_merges(writes)) == 1
     assert s.armed[0][2].startswith("tests-only (reviewed); green")
 
@@ -159,7 +159,7 @@ def test_a_tests_only_pr_the_veto_rejects_takes_the_reviewed_path(monkeypatch):
     writes = _real(monkeypatch)
     cfg = {"allow_tests_only": True, "verify_workflow": WF, "allow_reviewed": True}
     s = mg.Sweep()
-    mg._evaluate(pr, "o/r", 9, {}, s, mg.RepoCache({"r": cfg}))
+    mg._evaluate(pr, "o/r", 9, s, mg.RepoCache({"r": cfg}))
     assert len(_merges(writes)) == 1
 
 
@@ -168,7 +168,7 @@ def test_a_declined_tests_only_pr_without_a_review_keeps_its_reason(monkeypatch)
     _with_review(monkeypatch, "")
     writes = _real(monkeypatch)
     s = mg.Sweep()
-    mg._evaluate(pr, "o/r", 9, {}, s, mg.RepoCache({"r": {"allow_reviewed": True}}))
+    mg._evaluate(pr, "o/r", 9, s, mg.RepoCache({"r": {"allow_reviewed": True}}))
     assert _merges(writes) == []
     assert s.review[0][2].startswith("tests-only auto-merge is off for this repo")
     assert s.review[0][2].endswith(f"green, but {mg.REVIEW_CONTEXT} is not posted at hA")
@@ -227,7 +227,7 @@ def _owner_pr(login="me", num=7, draft=False):
 
 
 def test_an_owners_pr_joins_the_queue_only_where_the_repo_opted_in(monkeypatch):
-    monkeypatch.setattr(cp, "OWNERS", ["Me", "my-org"])
+    monkeypatch.setattr(cp, "OWNERS", ["o", "Me", "my-org"])
     opted, plain = {"r": {"allow_reviewed": True}}, {"r": {}}
     assert mg.in_queue(_owner_pr(), opted) is True          # login match ignores case
     assert mg.in_queue(_owner_pr(), plain) is False
@@ -247,7 +247,7 @@ def test_an_owners_pr_merges_on_a_review_never_on_its_shape(monkeypatch):
         monkeypatch.setattr(mg, "DRY_RUN", False)
         monkeypatch.setattr(mg, "sh", lambda *a: writes.append(a) or (0, "", ""))
         s = mg.Sweep()
-        mg._evaluate(_owner_pr(), "o/r", 7, {}, s, mg.RepoCache({"r": cfg}))
+        mg._evaluate(_owner_pr(), "o/r", 7, s, mg.RepoCache({"r": cfg}))
         assert len(_merges(writes)) == merged, review
     assert ledger.read()[0][-1]["source"] == "other"
 
@@ -271,7 +271,7 @@ def test_declared_checks_cannot_vouch_for_a_pr_that_edits_the_workflows(monkeypa
         monkeypatch.setattr(mg, "DRY_RUN", False)
         monkeypatch.setattr(mg, "sh", lambda *a: writes.append(a) or (0, "", ""))
         s = mg.Sweep()
-        mg._evaluate(_loop_pr(), "o/r", 7, {}, s, mg.RepoCache({"r": cfg}))
+        mg._evaluate(_loop_pr(), "o/r", 7, s, mg.RepoCache({"r": cfg}))
         assert len(_merges(writes)) == merged, files
         if not merged:
             assert "it edits .github/" in s.review[0][2]
