@@ -35,16 +35,19 @@ def split_repo(arg):
     Vivancedata org. Assuming a single owner meant every one of them resolved to
     a 404 and was skipped, so this script has never actually checked them.
     Falling back to OWNERS[0] on a genuine miss keeps the caller's error message
-    about the repo rather than about this resolution step.
+    about the repo rather than about this resolution step. A name two owners
+    both have is not resolved at all: say which one.
     """
     if "/" in arg:
         owner, _, name = arg.partition("/")
         return owner, name
     owners = require_owners()
-    for owner in owners:
-        if gh("api", f"repos/{owner}/{arg}", "--jq", ".full_name"):
-            return owner, arg
-    return owners[0], arg
+    found = [o for o in owners
+             if gh("api", f"repos/{o}/{arg}", "--jq", ".full_name")]
+    if len(found) > 1:
+        raise SystemExit(f"`{arg}` is ambiguous: pass one of "
+                         + ", ".join(f"{o}/{arg}" for o in found))
+    return (found or owners)[0], arg
 
 
 def main():

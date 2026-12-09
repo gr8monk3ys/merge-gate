@@ -323,6 +323,11 @@ their names), `merge_gate_max_per_day`, `merge_gate_paused` and
 `merge_gate_ack_reverts`, `allow_tests_only`, `require_verify_evidence`,
 `verify_workflow`, `allow_reviewed`, `allow_reviewed_content`,
 `gate_required_checks`, `max_fix_attempts` and `require_diff_review`.
+Keys are bare repo names, and an entry is for one owner's repo: the one its
+`owner:` names, or the first owner in `GATE_OWNERS` when it does not say. It
+never reaches a repo of the same name under another owner; an entry with no
+`owner:` that is asked to raises instead, and that repo's PRs get no verdict
+until the entry says whose it is.
 A repo with no entry reads exactly as an entry with nothing set, and nothing
 set grants nothing: no opt-in, no skippable or declared check, and the diff
 review is owed. A missing or unreadable `repos.yml` reads the same way. The
