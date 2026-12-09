@@ -830,3 +830,32 @@ name: nobody wrote down which of the two was meant, so the gate says so and
 gives no verdict, which costs one line in the registry to clear. A key
 cannot yet name `owner/repo`, so two repos of one name cannot both have an
 entry; the one without reads as unregistered.
+
+### 46. In a native repo the gate arms; GitHub merges (unreleased).
+
+Branch protection that requires `merge-gate/review` made the gate useless in
+the repos that had it: the gate graded its own review context as a check
+that never ran, so no PR reached the reviewers' queue, and on every sweep it
+removed the arm a reviewer had set. `native_auto_merge` makes that setup the
+supported one. The review contexts are verdicts, not CI, so they leave the
+graded list. The gate arms instead of merging, because a second merger next
+to GitHub's would race it.
+
+What keeps a new push from merging on an old review is not the arm. GitHub
+drops an arm only when someone without write access pushes or the base is
+switched; a push from the fleet's own account keeps it. The statuses are per
+commit, so the new head has no `merge-gate/review` and GitHub waits, but
+only if protection requires that context. Hence the DRIFT verdict when it
+does not, and the `--match-head-commit` on the arm for the push that lands
+between the read and the write.
+
+Brakes: a pause is applied to every armed PR, green or not, since an armed
+PR merges by itself the moment its checks pass. The cap, a red base, an
+unanswered revert scan, an unwritable ledger and failed evidence are applied
+when the PR is green, which is when the gate reads them. Base freshness and
+the allowlist stop the gate arming and do not remove someone else's arm:
+GitHub does not enforce freshness unless protection says so, and the
+reviewer's status is the judgment the allowlist stood in for. An arm that
+is still waiting is recorded on each sweep, so the cap counts arms by PR.
+An arm GitHub acts on after the sweep leaves no MERGED row; the revert scan
+matches it by `Reverts owner/repo#N` or by head SHA.

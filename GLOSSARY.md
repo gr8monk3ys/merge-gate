@@ -92,6 +92,10 @@ _Avoid_: config
 **Diff review**:
 A condition every repo carries unless the Registry declines it (`require_diff_review: false`): a PR merging on its Shape also needs a `merge-gate/diff-review` commit status of `success` on its judged head. Never stands in for the Reviewed path.
 
+**Native auto-merge**:
+A Registry opt-in (`native_auto_merge: true`) under which GitHub's auto-merge performs the merge. The gate arms the judged head instead of merging it, and only once `merge-gate/review` has passed there.
+_Avoid_: armed (alone; say who armed and for which head)
+
 **Reviewed path**:
 The second way to merge: a PR whose Shape is off the Allowlist merges in an opted-in repo when a `merge-gate/review` commit status is `success` on its judged head.
 

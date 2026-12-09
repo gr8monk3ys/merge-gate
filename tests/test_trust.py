@@ -43,6 +43,7 @@ def _repo(required, runs, branch_head="base0", base_runs=None):
         ("required_status_checks", json.dumps(required)),
         ("commits/h7/check-runs", json.dumps(runs)),
         (f"commits/{branch_head}/check-runs", json.dumps(base_runs)),
+        ("/status?per_page", "[]"),
         ("branches/main --jq .commit.sha", branch_head),
     ]
 
@@ -178,7 +179,8 @@ def test_gate_config_is_read_from_repos_yml(tmp_path, monkeypatch):
                         "allow_tests_only": False, "require_verify_evidence": False,
                         "verify_workflow": None,
                         "allow_reviewed": False, "allow_reviewed_content": False,
-                        "gate_required_checks": [], "require_diff_review": True}
+                        "gate_required_checks": [], "require_diff_review": True,
+                        "native_auto_merge": False}
 
 
 def test_a_missing_repos_yml_yields_no_gate_config(tmp_path, monkeypatch):

@@ -55,6 +55,12 @@ repos:
     # commit status of `success` on its head. It never satisfies allow_reviewed.
     # Owed unless this, or `defaults:` above, says a literal false.
     require_diff_review: true
+    # true: GitHub's own auto-merge is the merge step in this repo. The gate
+    # arms the judged head where it would have merged, once
+    # `merge-gate/review` has passed on it, and leaves a standing arm alone
+    # unless a brake applies. The base branch must require `merge-gate/review`
+    # as a status check, or the gate reports DRIFT and arms nothing.
+    native_auto_merge: false
     # Check-run names the gate requires where GitHub reports no required
     # checks (a private repo on a free plan cannot have branch protection).
     gate_required_checks: []

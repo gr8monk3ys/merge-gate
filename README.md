@@ -93,6 +93,44 @@ checks: it could redefine them. That is read from the compare of the exact
 range merged, renames included. The ledger row carries `review` (the state read) and its reason
 reads `mixed (reviewed); green: …`.
 
+## Native auto-merge
+
+`native_auto_merge: true` in a repo's entry hands the merge itself to
+GitHub. It needs `merge-gate/review` among the base branch's required status
+checks: GitHub keeps an arm through a push by anyone with write access, and
+that per-commit status is what stops the new head merging on the old review.
+Without it the gate reports DRIFT, arms nothing and removes any arm it finds.
+
+In such a repo the gate:
+
+- leaves `merge-gate/review` and `merge-gate/diff-review` out of the required
+  checks it grades as CI, so a PR waiting only on a reviewer reads `green,
+  but merge-gate/review is not posted at 1a2b3c4d`, the line reviewers queue
+  from;
+- where it would have merged, runs `gh pr merge N --auto --squash
+  --match-head-commit <judged head>` instead, and only when
+  `merge-gate/review` is `success` on that head, for shaped PRs too;
+- records `ARMED` (dry run: `WOULD_ARM`) with the head SHA, and lists those
+  PRs apart from its own merges in the report (`armed=`);
+- leaves a standing arm alone while the PR waits on something GitHub itself
+  enforces (checks, the review on this head, a conflict) or that the gate
+  only applies to its own arms (base freshness, the allowlist).
+
+| Brake | Arming | A standing arm |
+|-------|--------|----------------|
+| `merge_gate_paused` | none | removed, whatever state the PR is in |
+| unacknowledged revert | none | removed, whatever state the PR is in |
+| revert scan did not answer | none | removed once the PR is green |
+| daily cap (merges + arms, by PR) | none | removed once the PR is green |
+| red base | none | removed once the PR is green |
+| ledger not writable | none | removed once the PR is green |
+| verify evidence failed | routed | removed once the PR is green |
+| stale base, one per base per sweep | none this sweep | kept |
+| off the allowlist, content veto | routed | kept: GitHub still waits for `merge-gate/review` |
+
+Every removal ends its line in `DISARMED`. Absent or anything but a literal
+`true`, nothing above applies: the gate merges, and retires every arm.
+
 ## The diff review
 
 The allowlist answers "is this diff safe by its shape", and nobody reads a
