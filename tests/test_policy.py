@@ -16,6 +16,7 @@ import ci_watchdog as cw
 import classify_pr as cp
 import merge_gate as mg
 from classify_pr import bump_kind as mg_bump_kind
+from conftest import NO_DIFF_REVIEW
 
 
 def test_builtin_selftests_pass(capsys):
@@ -486,8 +487,8 @@ def test_the_second_green_pr_in_a_repo_waits_for_the_next_sweep(monkeypatch):
     monkeypatch.setattr(mg, "sh_strict", _gh(_green_repo("base0")))
     monkeypatch.setattr(mg, "request_rebase", lambda *a: " — would request dependabot rebase")
     s = mg.Sweep()
-    mg._evaluate(_bot_pr(7), "o/r", 7, {}, s)
-    mg._evaluate(_bot_pr(7), "o/r", 7, {}, s)
+    mg._evaluate(_bot_pr(7), "o/r", 7, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
+    mg._evaluate(_bot_pr(7), "o/r", 7, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
     assert [r[1] for r in s.armed] == [7]
     assert len(s.stale) == 1 and s.review == []
     assert s.stale[0][2].startswith(mg.STALE_BASE)
@@ -506,7 +507,7 @@ def test_a_stale_loop_pr_routes_to_review_not_to_dependabot(monkeypatch):
           "author": {"login": "alice", "is_bot": False},
           "labels": [{"name": "automated"}], "headRefName": "fix/lockfile"}
     s = mg.Sweep()
-    mg._evaluate(pr, "o/r", 7, {}, s)
+    mg._evaluate(pr, "o/r", 7, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
     assert s.armed == [] and s.stale == []
     assert len(s.review) == 1 and s.review[0][2].startswith(mg.STALE_BASE)
 
@@ -548,7 +549,7 @@ def _stub_sweep(monkeypatch, prs, read=None, decide=None, enum=None):
                         lambda deadline=None, clock=None, workers=None:
                         enum if enum is not None else _enum(prs))
     monkeypatch.setattr(mg, "load_data_dirs", lambda: {})
-    monkeypatch.setattr(mg, "load_gate_config", lambda: {})
+    monkeypatch.setattr(mg, "load_gate_config", lambda: NO_DIFF_REVIEW)
     monkeypatch.setattr(mg, "is_loop_produced", lambda repo, num, pr: True)
     monkeypatch.setattr(mg, "_read", read or
                         (lambda pr, repo, num, dd, cache=None, stop=None, **kw:
@@ -959,7 +960,7 @@ def test_repo_level_reads_happen_once_per_repo_per_sweep(monkeypatch):
     monkeypatch.setattr(mg, "sh_strict", sh)
     monkeypatch.setattr(mg, "changed_paths", lambda *a: ["uv.lock"])
     monkeypatch.setattr(mg, "request_rebase", lambda *a: "")
-    s, cache = mg.Sweep(), mg.RepoCache()
+    s, cache = mg.Sweep(), mg.RepoCache(NO_DIFF_REVIEW)
     for n in (7, 7, 7):
         mg._evaluate(_bot_pr(n), "o/r", n, {}, s, cache)
     per_repo = [c for c in calls if ".allow_auto_merge" in c
@@ -978,7 +979,7 @@ def test_a_failed_repo_read_is_not_cached(monkeypatch):
             raise mg.ReadFailed("tls blip")
         return True
 
-    cache = mg.RepoCache()
+    cache = mg.RepoCache(NO_DIFF_REVIEW)
     with pytest.raises(mg.ReadFailed):
         cache.get(("allow_auto_merge", "o/r"), flaky)
     assert cache.get(("allow_auto_merge", "o/r"), flaky) is True
@@ -997,7 +998,7 @@ def test_the_cache_reads_a_key_once_across_threads():
         gate.wait(1)
         return "v"
 
-    cache = mg.RepoCache()
+    cache = mg.RepoCache(NO_DIFF_REVIEW)
     with _Pool(max_workers=8) as pool:
         futs = [pool.submit(cache.get, ("k",), read) for _ in range(8)]
         gate.set()
@@ -1035,7 +1036,7 @@ def test_a_real_merge_rechecks_the_base_uncached_first(monkeypatch):
     merges = []
     monkeypatch.setattr(mg, "sh", lambda *a: merges.append(a) or (0, "", ""))
     s = mg.Sweep()
-    mg._evaluate(_bot_pr(7), "o/r", 7, {}, s)
+    mg._evaluate(_bot_pr(7), "o/r", 7, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
     assert merges == []                        # nothing merged
     assert s.armed == [] and len(s.stale) == 1
     assert "base1" in s.stale[0][2]
@@ -1048,7 +1049,7 @@ def test_a_dry_run_does_not_pay_for_the_recheck(monkeypatch):
     monkeypatch.setattr(mg, "changed_paths", lambda *a: ["uv.lock"])
     monkeypatch.setattr(mg, "DRY_RUN", True)
     s = mg.Sweep()
-    mg._evaluate(_bot_pr(7), "o/r", 7, {}, s)
+    mg._evaluate(_bot_pr(7), "o/r", 7, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
     assert len(s.armed) == 1 and seen["branches"] == 1
 
 
@@ -1069,6 +1070,7 @@ def test_writes_happen_on_the_calling_thread_never_in_a_reader(monkeypatch):
     monkeypatch.setattr(mg, "DRY_RUN", False)
     monkeypatch.setattr(mg, "sh", lambda *a: threads.append(_threading.get_ident()) or (0, "", ""))
     monkeypatch.setattr(mg, "load_data_dirs", lambda: {})
+    monkeypatch.setattr(mg, "load_gate_config", lambda: NO_DIFF_REVIEW)
     monkeypatch.setattr(mg, "is_loop_produced", lambda repo, num, pr: True)
     # The same green PR three times over: _green_repo() answers for #7.
     prs = [dict(_bot_pr(7), repository={"nameWithOwner": "o/r"}) for _ in range(3)]

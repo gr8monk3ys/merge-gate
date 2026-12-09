@@ -3,6 +3,29 @@
 Releases before 0.9.0 are described by their commit and PR messages;
 `DECISIONS.md` tells why each rule exists.
 
+## Unreleased
+
+### Changed
+
+- **The diff review is owed unless the registry declines it (breaking).**
+  `require_diff_review` used to be off unless a repo's entry, or `defaults:`
+  for the repos that had one, turned it on. A repo the registry did not list
+  got neither, so its shaped PRs merged with no reader in a fleet whose
+  default asked for one. Now only a literal `false` declines it, in the
+  repo's entry or under `defaults:`, and `defaults:` reaches every repo the
+  gate sweeps. A fleet with nothing posting `merge-gate/diff-review` must
+  set `defaults: { require_diff_review: false }`, or no shaped PR merges. A
+  missing or unreadable `repos.yml` now owes the diff review too.
+
+### Fixed
+
+- **A repo with no registry entry reads as an entry with nothing set.**
+  `classify_pr.gate_fields()` is the one place an absent field takes its
+  value, and `gate_config(registry, repo)` the one lookup;
+  `RepoCache.config()` and `in_queue()` go through it. `load_gate_config()`
+  also returns the fleet defaults, under `classify_pr.FLEET`.
+  `GATE_CONFIG_FIELDS` is gone.
+
 ## 0.14.0 — a cap on auto-fix
 
 ### Added

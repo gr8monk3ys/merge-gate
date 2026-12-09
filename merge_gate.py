@@ -65,8 +65,8 @@ import gh_transport  # noqa: E402
 from classify_pr import (  # noqa: E402
     DEFAULT_WORKERS, _run_gh, auto_mergeable, bail_if, bump_kind,
     changed_paths, classify, conflict_self_heals, content_veto, count_new_tests,
-    enumerate_open_prs, is_conflict, is_correctness_check, is_dependabot,
-    load_data_dirs, load_gate_config, promote_candidate, repo_visibility,
+    enumerate_open_prs, gate_config, is_conflict, is_correctness_check,
+    is_dependabot, load_data_dirs, load_gate_config, promote_candidate, repo_visibility,
     tests_only_veto,
 )
 
@@ -223,7 +223,7 @@ def in_queue(pr, gate_cfg):
     repo = pr["repository"]["nameWithOwner"]
     if is_loop_produced(repo, pr["number"], pr):
         return True
-    cfg = gate_cfg.get(repo.split("/")[-1]) or {}
+    cfg = gate_config(gate_cfg, repo)
     login = ((pr.get("author") or {}).get("login") or "").lower()
     return (cfg.get("allow_reviewed") is True
             and login in {o.lower() for o in classify_pr.OWNERS})
@@ -359,12 +359,12 @@ class RepoCache:
     def __init__(self, gate_cfg=None):
         self._vals, self._locks = {}, {}
         self._lock = threading.Lock()
-        # repos.yml's per-repo gate settings (load_gate_config), keyed by bare
-        # repo name. Configuration, not a read: it is fixed for the sweep.
+        # repos.yml's gate registry (load_gate_config). Configuration, not a
+        # read: it is fixed for the sweep.
         self.gate_cfg = gate_cfg or {}
 
     def config(self, repo):
-        return self.gate_cfg.get(repo.split("/")[-1]) or {}
+        return gate_config(self.gate_cfg, repo)
 
     def get(self, key, read):
         with self._lock:

@@ -9,6 +9,7 @@ import pytest
 
 import classify_pr as cp
 import merge_gate as mg
+from conftest import NO_DIFF_REVIEW
 
 
 def _new_file(name, patch):
@@ -176,7 +177,7 @@ def test_gate_config_is_read_from_repos_yml(tmp_path, monkeypatch):
                         "allow_tests_only": False, "require_verify_evidence": False,
                         "verify_workflow": None,
                         "allow_reviewed": False, "allow_reviewed_content": False,
-                        "gate_required_checks": [], "require_diff_review": False}
+                        "gate_required_checks": [], "require_diff_review": True}
 
 
 def test_a_missing_repos_yml_yields_no_gate_config(tmp_path, monkeypatch):
@@ -225,7 +226,7 @@ def test_a_merged_dependabot_pr_is_recorded_with_its_evidence(monkeypatch):
     monkeypatch.setattr(mg, "DRY_RUN", False)
     monkeypatch.setattr(mg, "sh", lambda *a: (0, "m3rg3d" if ".merge_commit_sha" in a else "", ""))
     s = mg.Sweep()
-    mg._evaluate(_bot_pr(), "o/r", 7, {}, s)
+    mg._evaluate(_bot_pr(), "o/r", 7, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
     assert len(s.armed) == 1
     [row] = _rows()
     assert row["event"] == "verdict" and row["v"] == ledger.SCHEMA
@@ -247,7 +248,7 @@ def test_a_dry_run_records_would_merge_and_reads_no_merge_commit(monkeypatch):
     monkeypatch.setattr(mg, "changed_paths", lambda *a: ["uv.lock"])
     monkeypatch.setattr(mg, "DRY_RUN", True)
     monkeypatch.setattr(mg, "sh", lambda *a: pytest.fail(f"wrote in a dry run: {a}"))
-    mg._evaluate(_bot_pr(), "o/r", 7, {}, mg.Sweep())
+    mg._evaluate(_bot_pr(), "o/r", 7, {}, mg.Sweep(), mg.RepoCache(NO_DIFF_REVIEW))
     [row] = _rows()
     assert row["decision"] == "WOULD_MERGE" and row["dry_run"] is True
     assert row["merge_commit_sha"] is None
@@ -261,7 +262,7 @@ def test_a_routed_pr_is_recorded_with_the_head_it_was_judged_at(monkeypatch):
     pr = {"number": 9, "title": "feat: thing", "body": "", "labels": [],
           "author": {"login": "bot"}, "headRefName": "auto/finish-20261101"}
     s = mg.Sweep()
-    mg._evaluate(pr, "o/r", 9, {}, s)
+    mg._evaluate(pr, "o/r", 9, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
     [row] = _rows()
     assert row["decision"] == "ROUTED" and row["reason"] == "shape=mixed"
     assert row["source"] == "loop" and row["head_sha"] == "h9"
@@ -274,7 +275,7 @@ def test_a_skipped_pr_is_recorded(monkeypatch):
         (".auto_merge != null", "false"),
         (".allow_auto_merge", "false")]))
     monkeypatch.setattr(mg, "changed_paths", lambda *a: ["uv.lock"])
-    mg._evaluate(_bot_pr(), "o/r", 7, {}, mg.Sweep())
+    mg._evaluate(_bot_pr(), "o/r", 7, {}, mg.Sweep(), mg.RepoCache(NO_DIFF_REVIEW))
     [row] = _rows()
     assert row["decision"] == "SKIPPED" and "auto-merge disabled" in row["reason"]
 
@@ -286,7 +287,7 @@ def test_an_unanswered_pr_is_recorded_as_no_verdict(monkeypatch):
                         lambda deadline=None, clock=None, workers=None:
                         _enum([dict(_bot_pr(), repository={"nameWithOwner": "o/r"})]))
     monkeypatch.setattr(mg, "load_data_dirs", lambda: {})
-    monkeypatch.setattr(mg, "load_gate_config", lambda: {})
+    monkeypatch.setattr(mg, "load_gate_config", lambda: NO_DIFF_REVIEW)
     monkeypatch.setattr(mg, "is_loop_produced", lambda repo, num, pr: True)
     monkeypatch.setattr(mg, "_read", boom)
     s = mg.sweep()
@@ -303,7 +304,7 @@ def test_a_failed_ledger_write_is_reported_not_swallowed(monkeypatch, tmp_path):
     monkeypatch.setattr(mg, "sh_strict", _gh([(".auto_merge != null", "false")]))
     monkeypatch.setattr(mg, "changed_paths", lambda *a: ["src/x.py"])
     s = mg.Sweep()
-    mg._evaluate(dict(_bot_pr(), title="x"), "o/r", 7, {}, s)
+    mg._evaluate(dict(_bot_pr(), title="x"), "o/r", 7, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
     assert len(s.review) == 1 and len(s.ledger_errors) == 1
 
 
@@ -368,7 +369,7 @@ def test_auto_merge_with_only_a_security_check_is_drift(monkeypatch):
     monkeypatch.setattr(mg, "DRY_RUN", False)
     monkeypatch.setattr(mg, "sh", lambda *a: pytest.fail(f"wrote: {a}"))
     s = mg.Sweep()
-    mg._evaluate(_bot_pr(), "o/r", 7, {}, s)
+    mg._evaluate(_bot_pr(), "o/r", 7, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
     assert s.armed == [] and s.skipped == []
     [(_, _, why, _)] = s.drift
     assert why.startswith(mg.DRIFT) and "security-baseline" in why
@@ -455,7 +456,7 @@ def _green_real_run(monkeypatch, cfg=None, base_runs=None):
     monkeypatch.setattr(mg, "changed_paths", lambda *a: ["uv.lock"])
     monkeypatch.setattr(mg, "DRY_RUN", False)
     monkeypatch.setattr(mg, "sh", lambda *a: writes.append(a) or (0, "", ""))
-    cache = mg.RepoCache({"r": cfg or {}})
+    cache = mg.RepoCache({"r": cfg or {}, **NO_DIFF_REVIEW})
     return writes, cache
 
 
@@ -660,7 +661,7 @@ def test_the_sweep_scans_for_reverts_before_deciding_and_records_the_pause(monke
                         _d(rows, now=now, read=mg.branch_commits))
     writes, _ = _green_real_run(monkeypatch)
     monkeypatch.setattr(mg, "load_data_dirs", lambda: {})
-    monkeypatch.setattr(mg, "load_gate_config", lambda: {})
+    monkeypatch.setattr(mg, "load_gate_config", lambda: NO_DIFF_REVIEW)
     monkeypatch.setattr(mg, "is_loop_produced", lambda repo, num, pr: True)
     monkeypatch.setattr(mg, "enumerate_open_prs",
                         lambda deadline=None, clock=None, workers=None:
@@ -1146,7 +1147,8 @@ def test_a_file_with_no_patch_or_an_unread_diff_vetoes():
 
 def OPT_IN():
     """A sweep cache for a repo that opted in to tests-only auto-merge."""
-    return mg.RepoCache({"r": {"allow_tests_only": True, "verify_workflow": WF}})
+    return mg.RepoCache({"r": {"allow_tests_only": True, "verify_workflow": WF},
+                         **NO_DIFF_REVIEW})
 
 
 def _tests_only(monkeypatch, files, head="hA", tree=None, paths=None,
@@ -1277,7 +1279,7 @@ def test_tests_only_is_off_unless_the_repo_opts_in(monkeypatch):
     monkeypatch.setattr(mg, "DRY_RUN", False)
     monkeypatch.setattr(mg, "sh", lambda *a: writes.append(a) or (0, "", ""))
     s = mg.Sweep()
-    mg._evaluate(pr, "o/r", 9, {}, s)
+    mg._evaluate(pr, "o/r", 9, {}, s, mg.RepoCache(NO_DIFF_REVIEW))
     assert s.armed == [] and not [w for w in writes if w[:2] == ("pr", "merge")]
     assert s.review[0][2].startswith("tests-only auto-merge is off for this repo")
 
@@ -1322,7 +1324,7 @@ def test_evidence_without_a_declared_verify_workflow_is_none(monkeypatch):
     monkeypatch.setattr(mg.gh_transport, "download",
                         lambda p: pytest.fail("read evidence with no declared workflow"))
     s = mg.Sweep()
-    mg._evaluate(pr, "o/r", 9, {}, s, mg.RepoCache({"r": {"allow_tests_only": True}}))
+    mg._evaluate(pr, "o/r", 9, {}, s, mg.RepoCache({"r": {"allow_tests_only": True}, **NO_DIFF_REVIEW}))
     assert s.armed == []
     assert s.review[0][2] == ("VERIFY — no evidence: verify_workflow is not set for "
                               "this repo in repos.yml")
@@ -1396,7 +1398,7 @@ def _lockfile_repo(monkeypatch, cfg, head_stages, base_stages=None):
     if base_stages is not None:
         by["base0"] = base_stages
     _serve_evidence(monkeypatch, by)
-    return mg.RepoCache({"r": dict(cfg, verify_workflow=WF)})
+    return mg.RepoCache({"r": dict(cfg, verify_workflow=WF), **NO_DIFF_REVIEW})
 
 
 def test_require_verify_evidence_routes_any_shape_with_a_failed_test(monkeypatch):

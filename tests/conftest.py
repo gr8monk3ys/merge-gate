@@ -13,6 +13,11 @@ settings.register_profile("release", max_examples=5_000, deadline=None,
 # The scripts live at the repo root and import each other by bare name.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# A registry for a fleet that has declined the diff review, so a test about
+# any other rule can watch a shaped PR merge. Spread it into a registry:
+# `{"r": {...}, **NO_DIFF_REVIEW}`. The key is classify_pr.FLEET.
+NO_DIFF_REVIEW = {"*": {"require_diff_review": False}}
+
 
 @pytest.fixture(autouse=True)
 def _isolated_ledger(tmp_path, monkeypatch):
