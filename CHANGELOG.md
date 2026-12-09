@@ -17,8 +17,28 @@ Releases before 0.9.0 are described by their commit and PR messages;
   set `defaults: { require_diff_review: false }`, or no shaped PR merges. A
   missing or unreadable `repos.yml` now owes the diff review too.
 
+### Security
+
+- **A registry entry no longer reaches another owner's repo of the same
+  name.** Settings were looked up by bare repo name, so with
+  `ui: { owner: your-org, allow_reviewed: true }` a `you/ui` was on the
+  reviewed path too, and took `your-org/ui`'s `data_dir`, `may_skip` and
+  every other field. The lookup now matches the owner (case-insensitively):
+  an entry is for the owner its `owner:` names, or the first of
+  `GATE_OWNERS` when it does not say. An entry with no `owner:` asked about
+  another owner's repo of that name raises `AmbiguousRepo`: the sweep
+  reports NO VERDICT for that repo's PRs and names the line to add, and
+  `classify-pr` exits with the same message. With one owner configured
+  nothing changes.
+- **`verify-gates.py <repo>`** exits naming the candidates when more than
+  one owner has that repo, instead of checking the first it finds.
+
 ### Fixed
 
+- **`data_dir` is a gate setting like the rest.** It is read through
+  `gate_config()`, so it follows the owner rule above. `_read`, `_evaluate`
+  and `sweep` no longer carry a separate bare-name `data_dirs` map.
+  `load_data_dirs()` remains for outside callers; the gate does not use it.
 - **A repo with no registry entry reads as an entry with nothing set.**
   `classify_pr.gate_fields()` is the one place an absent field takes its
   value, and `gate_config(registry, repo)` the one lookup;

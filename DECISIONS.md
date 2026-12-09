@@ -815,3 +815,18 @@ exception is the operator's own. Under a `defaults:` of `false`, a repo's
 `true` is what holds it, and removing that line does release it.
 `require_verify_evidence`, a pause and the caps stay brakes a repo adds:
 requiring evidence from repos that upload none would stop every merge.
+
+### 45. A name is not a repo (unreleased).
+
+The same audit: the registry is keyed by bare name and the gate asked it by
+bare name, while the fleet spans a user and an org that each have a `ui`.
+The org's entry said `owner:`, and the gate never read that field, so the
+user's `ui` was on the reviewed path because the org's had opted in. The
+lookup now takes the owner into account. An entry with no `owner:` keeps
+meaning the first configured owner, because that is what the registry's
+other readers already take it to mean and most entries are written that
+way. What it may not do is answer for a second owner's repo of the same
+name: nobody wrote down which of the two was meant, so the gate says so and
+gives no verdict, which costs one line in the registry to clear. A key
+cannot yet name `owner/repo`, so two repos of one name cannot both have an
+entry; the one without reads as unregistered.
