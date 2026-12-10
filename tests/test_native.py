@@ -87,9 +87,47 @@ def test_ci_is_still_graded_in_a_native_repo(monkeypatch):
     assert _arms(writes) == []
 
 
-def test_without_the_field_a_required_review_context_is_graded_like_any_other(monkeypatch):
-    s, _ = _evaluate(monkeypatch, {"allow_reviewed": True})
-    assert s.review[0][2] == f"required check(s) not run: {REVIEW}"
+# --- protection is the switch: requiring the review makes a repo native ------
+
+FLAGLESS = {"allow_reviewed": True}
+
+
+def test_protection_that_requires_the_review_makes_a_repo_native_without_the_field(
+        monkeypatch):
+    """Requiring merge-gate/review on a repo without the flag used to block
+    every PR there: the review was graded as a check that never ran. Now the
+    protection itself turns native mode on, so the order flag-then-protection
+    no longer matters."""
+    s, writes = _evaluate(monkeypatch, FLAGLESS, review="")
+    assert s.review[0][2].endswith(f"green, but {REVIEW} is not posted at h7")
+    assert writes == []
+
+
+def test_a_reviewed_pr_is_armed_where_protection_alone_requires_the_review(monkeypatch):
+    s, writes = _evaluate(monkeypatch, FLAGLESS, review="success")
+    [arm] = _arms(writes)
+    assert arm[-1] == "h7" and _merges(writes) == [arm]
+    assert len(s.native) == 1 and _rows()[0]["decision"] == "ARMED"
+
+
+def test_a_standing_arm_off_the_allowlist_is_left_alone_where_protection_requires_the_review(
+        monkeypatch):
+    s, writes = _evaluate(monkeypatch, {}, armed=True)
+    assert writes == [] and "DISARMED" not in s.review[0][2]
+
+
+def test_a_paused_repo_disarms_where_protection_alone_requires_the_review(monkeypatch):
+    s, writes = _evaluate(monkeypatch, {"merge_gate_paused": True}, armed=True)
+    assert len(_disarms(writes)) == 1 and s.held[0][2].endswith("DISARMED")
+
+
+def test_protection_is_not_read_for_an_unarmed_pr_the_gate_will_not_judge(monkeypatch):
+    """Native mode only matters for an armed PR or one the gate judges, and
+    judging already reads the required contexts: no read is added per PR."""
+    monkeypatch.setattr(mg, "required_checks",
+                        lambda *a: pytest.fail("read protection it did not need"))
+    s, writes = _evaluate(monkeypatch, {})
+    assert writes == [] and s.review
 
 
 # --- required contexts may be commit statuses --------------------------------

@@ -257,6 +257,30 @@ REVIEW_CONTEXT = "merge-gate/review"
 DIFF_REVIEW_CONTEXT = "merge-gate/diff-review"
 
 
+def cached_required(repo, base, cache):
+    """GitHub's required contexts on `base`, read once per repo and base."""
+    return cache.get(("required_checks", repo, base),
+                     lambda: required_checks(repo, base))
+
+
+def is_native(r, cache):
+    """Is GitHub's auto-merge the merge step for this PR's repo?
+
+    Yes where `native_auto_merge` says so, and wherever protection on the
+    base requires REVIEW_CONTEXT: that requirement is what makes an arm safe,
+    and without native mode it blocks every PR (the review would be graded
+    as a check that never ran). Protection is read only for a PR whose
+    native-ness matters -- armed, or judged, which reads it anyway.
+    """
+    if r.native:
+        return True
+    if r.state is not None and r.state.allow_auto:
+        return r.state.review_enforced
+    if r.armed and r.base_ref:
+        return REVIEW_CONTEXT in cached_required(r.repo, r.base_ref, cache)
+    return False
+
+
 def review_state(repo, sha, context=REVIEW_CONTEXT):
     """The newest `context` commit status on exactly `sha`:
     success | failure | error | pending, or None when none was posted.
@@ -471,8 +495,9 @@ class State:
         self.branch_head: str | None = None       # where base was when read
         self.base_red: list = []                  # correctness checks red on base
         self.registry_required = False            # required came from repos.yml
-        # native_auto_merge: does GitHub itself require REVIEW_CONTEXT on
-        # this base? Only that stops a later push merging on an old review.
+        # Does GitHub itself require REVIEW_CONTEXT on this base? Only that
+        # stops a later push merging on an old review, and it alone makes a
+        # repo native (`is_native`).
         self.review_enforced = False
 
     @property
@@ -552,8 +577,7 @@ def read_state(repo, number, cache=None, stop=None, cfg=None):
         return st
 
     bail_if(stop)
-    st.required = cache.get(("required_checks", repo, base),
-                            lambda: required_checks(repo, base))
+    st.required = cached_required(repo, base, cache)
     # A private repo on a free plan cannot have branch protection (§33), so
     # GitHub holds no list for it and never will. The registry may declare
     # the checks instead; nothing but this gate enforces them, which is
@@ -562,13 +586,15 @@ def read_state(repo, number, cache=None, stop=None, cfg=None):
     if not st.required:
         st.required = list(cfg.get("gate_required_checks") or [])
         st.registry_required = bool(st.required)
-    elif cfg.get("native_auto_merge"):
-        # The gate's own review contexts are verdicts it reads further on,
-        # not CI: graded as checks they are "not run" until a reviewer
-        # posts, and the reviewers' queue is the PRs that got past here.
+    else:
         st.review_enforced = REVIEW_CONTEXT in st.required
-        st.required = [c for c in st.required
-                       if c not in (REVIEW_CONTEXT, DIFF_REVIEW_CONTEXT)]
+        if cfg.get("native_auto_merge") or st.review_enforced:
+            # The gate's own review contexts are verdicts it reads further
+            # on, not CI: graded as checks they are "not run" until a
+            # reviewer posts, and the reviewers' queue is the PRs that got
+            # past here.
+            st.required = [c for c in st.required
+                           if c not in (REVIEW_CONTEXT, DIFF_REVIEW_CONTEXT)]
     if not st.required or not st.correctness:
         return st
 
@@ -786,7 +812,7 @@ class Reading:
         self.why: str | None = None        # review reason, when not mergeable
         self.armed = False                 # GitHub has an arm on this PR
         self.cfg: dict = {}                # the repo's gate settings
-        self.native = False                # cfg native_auto_merge
+        self.native = False                # flag, or protection requires review
         self.state: State | None = None    # read when mergeable
         self.paths: list | None = None     # changed paths; None = unreadable
         self.source = pr_source(pr)        # dependabot | loop | other
@@ -937,6 +963,8 @@ def _read(pr, repo, num, cache=None, stop=None):
         if r.state.branch_head is not None:
             bail_if(stop)
             r.diff_review = review_state(repo, r.state.sha, DIFF_REVIEW_CONTEXT)
+
+    r.native = is_native(r, cache)
 
     # In a native repo GitHub requires REVIEW_CONTEXT of every PR, so the
     # gate does too before it arms one: whichever reviewer the PR went to
@@ -1487,7 +1515,7 @@ def ledger_row(r, decision, reason, merge_commit_sha=None):
         "checks": list(st.checks) if st else [],
         "green_by_skip": bool(st.green_by_skip) if st else False,
         # The review status read at head_sha: on the reviewed path, and for
-        # every green PR in a native_auto_merge repo.
+        # every green PR in a native repo.
         "review": getattr(r, "review", None),
         # The diff-review status read at head_sha, where the repo requires one.
         "diff_review": getattr(r, "diff_review", None),
@@ -1559,7 +1587,8 @@ def _decide(r, s):
     the base re-check before a real merge -- so main() can file the PR as
     unread rather than decided.
 
-    In a `native_auto_merge` repo GitHub's auto-merge is the merge step.
+    In a native repo (`native_auto_merge`, or protection that requires
+    REVIEW_CONTEXT: `is_native`) GitHub's auto-merge is the merge step.
     Where this would merge, it arms the judged head instead, and only once
     REVIEW_CONTEXT has passed on that head. A standing arm (a reviewer's,
     the owner's, an earlier sweep's) is left alone while the PR waits on

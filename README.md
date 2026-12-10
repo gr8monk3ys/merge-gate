@@ -101,6 +101,13 @@ checks: GitHub keeps an arm through a push by anyone with write access, and
 that per-commit status is what stops the new head merging on the old review.
 Without it the gate reports DRIFT, arms nothing and removes any arm it finds.
 
+The field is optional: protection is the switch. A repo whose base branch
+requires `merge-gate/review` is native whether or not its entry says so, so
+requiring the review can never block a repo's PRs, and turning a repo native
+is one protection change with no registry edit. The gate reads classic branch
+protection, the list it already reads to grade checks; a ruleset alone is not
+seen.
+
 In such a repo the gate:
 
 - leaves `merge-gate/review` and `merge-gate/diff-review` out of the required
