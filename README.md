@@ -12,6 +12,8 @@ force-pushed into a PR that had been judged as a minor. Every rule in this
 repo is the fix for something like that. [`DECISIONS.md`](DECISIONS.md) tells
 each story.
 
+Made by [Lorenzo Scaturchio](https://lscaturchio.xyz).
+
 ## The rule
 
 Four conditions. All required. No overrides. (Then the circuit breakers
