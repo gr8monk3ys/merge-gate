@@ -213,6 +213,12 @@ _RE_FROM_TO = re.compile(
     # read "from 3.1.2 to 3.1.5." as a bump to version "3" — the `.` of the
     # sentence terminated the capture — turning a patch into a fake minor.
     r'from\s+([^\s,;]+?)\s+to\s+(\S+)', re.I)
+# Renovate puts both versions in ONE cell, behind whatever columns its config
+# adds (Type, Update, Age): | [pkg](url) | ... | `1.2.3` → `1.3.0` | ... |,
+# the pair sometimes wrapped in a diff link. Older releases wrote `->`.
+_RE_RENOVATE_ROW = re.compile(
+    r'^\|\s*\[?([^\]|\s]+)[^|\n]*\|'
+    r'.*?`([^`\n]+)`\s*(?:→|->)\s*`([^`\n]+)`', re.M)
 # Titles must keep commas: pip ranges look like "from <8.0.0,>=7.4.4 to >=9",
 # and splitting on the comma silently loses the constraint.
 _RE_TITLE_FROM_TO = re.compile(r'\bfrom\s+(\S+)\s+to\s+(\S+)', re.I)
@@ -220,7 +226,7 @@ _RE_SHA = re.compile(r'^[0-9a-f]{7,40}$', re.I)
 
 
 def parse_bump_deltas(title="", body=""):
-    """Every (name, old, new) version pair a dependabot PR declares.
+    """Every (name, old, new) version pair a dependabot or Renovate PR declares.
 
     Returns [] when the PR is not a dependency bump at all.
     """
@@ -233,6 +239,8 @@ def parse_bump_deltas(title="", body=""):
         out.append((name, old, new))
     for m in _RE_FROM_TO.finditer(body or ""):
         out.append(tuple(x.strip().rstrip(".") for x in m.groups()))
+    for m in _RE_RENOVATE_ROW.finditer(body or ""):
+        out.append(tuple(x.strip() for x in m.groups()))
     if not out:
         m = _RE_TITLE_FROM_TO.search(title or "")
         if m:

@@ -3,6 +3,30 @@
 Releases before 0.9.0 are described by their commit and PR messages;
 `DECISIONS.md` tells why each rule exists.
 
+## 0.17.0 — Renovate's PR bodies are read
+
+### Added
+
+- **The version rule reads Renovate's update table.** Renovate writes both
+  versions in one cell (`` `1.2.3` → `1.3.0` ``, sometimes inside a diff
+  link, behind optional Type / Update / Age columns), which neither
+  dependabot pattern matched: every Renovate PR came back with no delta. A
+  manifest bump then routed to review whatever its size, and a lockfile-only
+  PR kept its shape with the version rule never consulted. Seven real
+  Renovate bodies are the fixtures (`tests/fixtures/renovate/`).
+- **`renovate-fleet.json`, a shared Renovate preset**
+  (`github>gr8monk3ys/merge-gate:renovate-fleet`): weekly grouped
+  minor/patch, majors apart, 3 open PRs, the `automated` label, and
+  `automerge` and `platformAutomerge` both `false`, with a test that no rule
+  in it turns either on. It lives here because the Mend app cannot resolve a
+  preset in a private repo from a public one.
+
+### Changed
+
+- **A SHA-pinned action bump that Renovate opens is scored by the tags it
+  states** (`v7.0.0` → `v7.0.1` is a patch). Dependabot states only the two
+  SHAs for the same change, which stays `sha` and routes to a human.
+
 ## 0.16.0 — protection is the native switch
 
 ### Changed
