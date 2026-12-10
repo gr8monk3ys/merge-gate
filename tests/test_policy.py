@@ -425,7 +425,7 @@ def _gh(answers):
 
 def _green_repo(branch_head, base_sha="base0"):
     return [
-        ("pulls/7 --jq .head.sha", f"h7\nmain\nfalse\nclean\n{base_sha}\n"),
+        ("pulls/7 --jq .head.sha", f"h7\nmain\nfalse\nclean\n{base_sha}\nfalse\n"),
         (".auto_merge != null", "false"),
         (".allow_auto_merge", "true"),
         ("required_status_checks", '["ci"]'),

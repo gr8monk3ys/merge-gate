@@ -37,7 +37,7 @@ def _repo(required, runs, branch_head="base0", base_runs=None):
     """A green-shaped PR #7 on o/r whose check runs are `runs`."""
     base_runs = base_runs if base_runs is not None else []
     return [
-        ("pulls/7 --jq .head.sha", "h7\nmain\nfalse\nclean\nbase0\n"),
+        ("pulls/7 --jq .head.sha", "h7\nmain\nfalse\nclean\nbase0\nfalse\n"),
         (".auto_merge != null", "false"),
         (".allow_auto_merge", "true"),
         ("required_status_checks", json.dumps(required)),
@@ -274,7 +274,7 @@ def test_a_routed_pr_is_recorded_with_the_head_it_was_judged_at(monkeypatch):
 
 def test_a_skipped_pr_is_recorded(monkeypatch):
     monkeypatch.setattr(mg, "sh_strict", _gh([
-        ("pulls/7 --jq .head.sha", "h7\nmain\nfalse\nclean\nbase0\n"),
+        ("pulls/7 --jq .head.sha", "h7\nmain\nfalse\nclean\nbase0\nfalse\n"),
         (".auto_merge != null", "false"),
         (".allow_auto_merge", "false")]))
     monkeypatch.setattr(mg, "changed_paths", lambda *a: ["uv.lock"])
@@ -398,7 +398,7 @@ def test_auto_merge_with_no_required_checks_is_drift_not_skipped(monkeypatch):
 
 def test_auto_merge_disabled_is_still_a_deliberate_skip(monkeypatch):
     monkeypatch.setattr(mg, "sh_strict", _gh([
-        ("pulls/7 --jq .head.sha", "h7\nmain\nfalse\nclean\nbase0\n"),
+        ("pulls/7 --jq .head.sha", "h7\nmain\nfalse\nclean\nbase0\nfalse\n"),
         (".allow_auto_merge", "false")]))
     green, why = mg.judge(mg.read_state("o/r", 7))
     assert green is None and not why.startswith(mg.DRIFT)
@@ -1165,7 +1165,7 @@ def _tests_only(monkeypatch, files, head="hA", tree=None, paths=None,
         (f"compare/base0...{head}", json.dumps({"files": files})),
         ("git/trees/base0", json.dumps(tree)),
         (".auto_merge != null", "false"),
-        ("pulls/9 --jq .head.sha", f"{head}\nmain\nfalse\nclean\nbase0\n"),
+        ("pulls/9 --jq .head.sha", f"{head}\nmain\nfalse\nclean\nbase0\nfalse\n"),
         (".allow_auto_merge", "true"),
         ("required_status_checks", '["ci"]'),
         (f"commits/{head}/check-runs", json.dumps([_run("ci", "success")])),
@@ -1388,7 +1388,7 @@ def test_a_red_pr_reads_no_evidence_and_is_reported_red(monkeypatch):
 def _lockfile_repo(monkeypatch, cfg, head_stages, base_stages=None):
     monkeypatch.setattr(mg, "sh_strict", _gh(_EVIDENCE_ANSWERS + [
         (".auto_merge != null", "false"),
-        ("pulls/7 --jq .head.sha", "hL\nmain\nfalse\nclean\nbase0\n"),
+        ("pulls/7 --jq .head.sha", "hL\nmain\nfalse\nclean\nbase0\nfalse\n"),
         (".allow_auto_merge", "true"),
         ("required_status_checks", '["ci"]'),
         ("commits/hL/check-runs", json.dumps([_run("ci", "success")])),
@@ -1450,3 +1450,12 @@ def test_evidence_is_read_once_per_commit_per_sweep(monkeypatch):
     for _ in range(3):
         assert mg.judge_evidence("o/r", st, cache, False)[1] is None
     assert sorted(got) == ["base0", "hL"]
+
+
+def test_a_pr_labelled_hold_is_never_eligible():
+    """The owner's `hold` label kept nothing back: infinistar#171 (billing)
+    merged 47 minutes after it was labelled."""
+    st = mg.State("o/r", 7, "h7", "main", "base0", "false", "clean", held="true")
+    verdict, why = mg.judge(st)
+    assert verdict is None and "hold" in why
+    assert not mg.State("o/r", 7, "h7", "main", "base0", "false", "clean").held

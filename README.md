@@ -79,7 +79,7 @@ Two more kinds of PR take this path in an opted-in repo:
 - a PR **an owner opened** (author login in `GATE_OWNERS`). Without the
   opt-in a person's PR is never in the queue. With it, a ready PR of theirs
   is judged like the fleet's output, except that no shape merges it: only a
-  review does. A draft is still skipped, so a draft is how its author holds
+  review does. A draft or a PR labelled `hold` is skipped, so either is how its author holds
   one back. A PR from anyone else is never in the queue.
 
 **`gate_required_checks`.** A private repo on a free plan cannot have branch
