@@ -859,3 +859,14 @@ reviewer's status is the judgment the allowlist stood in for. An arm that
 is still waiting is recorded on each sweep, so the cap counts arms by PR.
 An arm GitHub acts on after the sweep leaves no MERGED row; the revert scan
 matches it by `Reverts owner/repo#N` or by head SHA.
+
+### 47. Protection, not the registry, is the native switch (0.16.0).
+
+With the flag as the only switch, turning a repo native took two changes in
+a fixed order: the flag on the control plane's `main`, then protection. The
+other order blocked every PR in the repo, and the flag edit is a registry PR
+the gate never merges, so a person merged one a week. Protection that
+requires `merge-gate/review` is the condition that makes an arm safe (46),
+so it is the one fact worth reading: wherever it holds the repo is native.
+The flag is kept for repos that set it, with its DRIFT check, so a flagged
+repo whose protection is lost still holds rather than merging.

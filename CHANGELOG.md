@@ -3,6 +3,21 @@
 Releases before 0.9.0 are described by their commit and PR messages;
 `DECISIONS.md` tells why each rule exists.
 
+## 0.16.0 — protection is the native switch
+
+### Changed
+
+- **A repo is native when its base requires `merge-gate/review`, flag or
+  not.** Before, only `native_auto_merge: true` did it; a repo whose
+  protection required the review without the flag had every PR blocked on
+  `required check(s) not run: merge-gate/review`. Now the gate treats such a
+  repo exactly like a flagged one (grades CI without its review contexts,
+  arms the reviewed judged head, keeps a standing arm unless a brake
+  applies). The flag still works and still reports DRIFT when protection
+  lacks the review. No extra read per PR: the required contexts are the
+  list the gate already reads, cached per repo and base, and fetched for an
+  armed PR it does not judge only when the flag is off.
+
 ## 0.15.0 — native auto-merge; strict, owner-qualified registry
 
 ### Added

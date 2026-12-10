@@ -922,7 +922,9 @@ def load_gate_config():
                               standing arm only for a reason it prints (see
                               merge_gate._decide). Needs `merge-gate/review`
                               among the base's required status checks.
-                              Absent: the gate merges, and retires every arm.
+                              Absent: the same holds wherever the base's
+                              protection requires `merge-gate/review`;
+                              elsewhere the gate merges and retires every arm.
       merge_gate_ack_reverts  revert commit SHAs a human has looked at. A
                               pause raised by a detected revert clears only
                               when its SHA is listed here.
