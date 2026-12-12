@@ -465,6 +465,10 @@ def stale_base_reason(repo, base_ref, base_sha, moved=frozenset(), head=None):
     return None
 
 
+# The owner's way to keep a ready PR out of the gate.
+HOLD_LABEL = "hold"
+
+
 class State:
     """What GitHub says about one PR's mergeability, before any verdict.
 
@@ -476,10 +480,11 @@ class State:
     """
 
     def __init__(self, repo, number, sha, base, base_sha, draft, mstate,
-                 cfg=None):
+                 cfg=None, held="false"):
         self.repo, self.number = repo, number
         self.sha, self.base, self.base_sha = sha, base, base_sha
         self.draft = draft.strip().lower() == "true"
+        self.held = held.strip().lower() == "true"   # carries HOLD_LABEL
         self.conflict = is_conflict(mstate)
         cfg = self.cfg = cfg or {}
         self.may_skip = list(cfg.get("may_skip") or [])
@@ -555,19 +560,20 @@ def read_state(repo, number, cache=None, stop=None, cfg=None):
     cache = cache if cache is not None else RepoCache()
     cfg = cfg if cfg is not None else cache.config(repo)
     out = sh_strict("api", f"repos/{repo}/pulls/{number}",
-                    "--jq", ".head.sha,.base.ref,.draft,.mergeable_state,.base.sha")
+                    "--jq", ".head.sha,.base.ref,.draft,.mergeable_state,.base.sha,"
+                    f'(.labels|map(.name)|index("{HOLD_LABEL}")!=null)')
     if out is None:
         raise ReadFailed(f"{repo}#{number}: pull request not found")
     lines = out.splitlines()
-    if len(lines) < 5:
+    if len(lines) < 6:
         raise ReadFailed(f"{repo}#{number}: short response from pulls endpoint")
-    sha, base, draft, mstate, base_sha = lines[:5]
-    st = State(repo, number, sha, base, base_sha, draft, mstate, cfg)
+    sha, base, draft, mstate, base_sha, held = lines[:6]
+    st = State(repo, number, sha, base, base_sha, draft, mstate, cfg, held)
 
     # A draft can never merge and can never be armed, however green it is.
     # 22 of 56 open PRs sat in this state while pr-shepherd reported them as
     # "awaiting-review" — they were never eligible for review to matter.
-    if st.draft:
+    if st.draft or st.held:
         return st
 
     bail_if(stop)
@@ -650,6 +656,8 @@ def judge(st, moved=frozenset()):
     """
     if st.draft:
         return None, "DRAFT — cannot merge until marked ready"
+    if st.held:
+        return None, f"labelled `{HOLD_LABEL}` — remove the label to release it"
     if not st.allow_auto:
         return None, "repo has auto-merge disabled (no real test gate)"
     if (st.cfg or {}).get("native_auto_merge") and not st.review_enforced:
