@@ -1,0 +1,48 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Fleet preset: Renovate opens dependency PRs and never merges one. The merge gate judges and merges. Extend with github>gr8monk3ys/merge-gate:renovate-fleet",
+  "extends": ["config:recommended"],
+  "automerge": false,
+  "platformAutomerge": false,
+  "labels": ["automated", "dependencies"],
+  "schedule": ["* 0-5 * * 1"],
+  "prConcurrentLimit": 3,
+  "prHourlyLimit": 2,
+  "separateMajorMinor": true,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["* 0-5 * * 1"]
+  },
+  "vulnerabilityAlerts": {
+    "description": "Dependabot security updates stay on as a repo setting; two bots must not open the same fix.",
+    "enabled": false
+  },
+  "packageRules": [
+    {
+      "description": "One weekly PR for every minor and patch. 0.x is left out: the gate scores a 0.x minor as a major, and one such row would send the whole group to review.",
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchCurrentVersion": "!/^0/",
+      "groupName": "non-major dependencies",
+      "groupSlug": "non-major"
+    },
+    {
+      "description": "Workflow bumps travel apart from manifests, so each PR keeps a shape the gate can read from its paths.",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "non-major github actions",
+      "groupSlug": "non-major-actions"
+    },
+    {
+      "description": "Same for container images.",
+      "matchCategories": ["docker"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "non-major docker images",
+      "groupSlug": "non-major-docker"
+    },
+    {
+      "description": "The fleet's own reusable workflows are pinned on purpose.",
+      "matchPackageNames": ["gr8monk3ys/**"],
+      "enabled": false
+    }
+  ]
+}
