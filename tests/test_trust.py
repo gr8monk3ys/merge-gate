@@ -45,6 +45,8 @@ def _repo(required, runs, branch_head="base0", base_runs=None):
         (f"commits/{branch_head}/check-runs", json.dumps(base_runs)),
         ("/status?per_page", "[]"),
         ("branches/main --jq .commit.sha", branch_head),
+        # A failed run in these fixtures ran and failed (test_billing.py has the others).
+        ("/annotations", "[]"),
     ]
 
 
@@ -1170,7 +1172,8 @@ def _tests_only(monkeypatch, files, head="hA", tree=None, paths=None,
         ("required_status_checks", '["ci"]'),
         (f"commits/{head}/check-runs", json.dumps([_run("ci", "success")])),
         ("commits/base0/check-runs", "[]"),
-        ("branches/main --jq .commit.sha", "base0")])
+        ("branches/main --jq .commit.sha", "base0"),
+        ("/annotations", "[]")])
     monkeypatch.setattr(mg, "sh_strict", lambda *a: reads.append(" ".join(a)) or answers(*a))
     monkeypatch.setattr(mg, "changed_paths",
                         lambda *a: paths if paths is not None else [f["filename"] for f in files])

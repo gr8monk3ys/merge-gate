@@ -1,0 +1,102 @@
+"""A job GitHub never started says nothing about the code.
+
+Since 2026-12-12 Actions refuses to start jobs on this fleet's private repos
+(billing). Each still reports a check run that concludes `failure`, so every
+PR read as red and every base as broken. Pure: every GitHub read is a stand-in.
+"""
+import json
+
+import pytest
+from hypothesis import given, strategies as st
+
+import merge_gate as mg
+from test_trust import _gh, _repo, _run
+
+BILLING = ("The job was not started because recent account payments have failed or your "
+           "spending limit needs to be increased. Please check the 'Billing & plans' "
+           "section in your settings")
+REAL = "Process completed with exit code 1."
+
+
+def _answers(required, runs, base_runs=(), notes=None, statuses="[]"):
+    """`_repo`, plus each run's annotations: notes = {run id: [messages]}."""
+    return ([(f"check-runs/{i}/annotations", json.dumps(m)) for i, m in (notes or {}).items()]
+            + [("/status?per_page", statuses)]
+            + _repo(required, runs, base_runs=list(base_runs)))
+
+
+def test_a_billing_refusal_is_a_job_that_never_started(monkeypatch):
+    monkeypatch.setattr(mg, "sh_strict", _gh([("check-runs/5/annotations", json.dumps([BILLING]))]))
+    assert mg.never_started("o/r", _run("test", "failure", id=5))
+
+
+def test_a_job_that_ran_and_failed_did_start(monkeypatch):
+    monkeypatch.setattr(mg, "sh_strict", _gh([("check-runs/5/annotations", json.dumps([REAL]))]))
+    assert not mg.never_started("o/r", _run("test", "failure", id=5))
+
+
+@pytest.mark.parametrize("run", [
+    _run("test", "success", id=5), _run("test", None, id=5), _run("test", "skipped", id=5),
+    _run("deploy", "failure", id=5, app="vercel"),
+])
+def test_only_a_failed_actions_run_is_asked_about(monkeypatch, run):
+    monkeypatch.setattr(mg, "sh_strict", _gh([]))  # any read is an error
+    assert not mg.never_started("o/r", run)
+
+
+@pytest.mark.parametrize("answer", [None, "<html>502</html>"])
+def test_annotations_that_cannot_be_read_are_not_an_answer(monkeypatch, answer):
+    monkeypatch.setattr(mg, "sh_strict", lambda *a: answer)
+    with pytest.raises(mg.ReadFailed):
+        mg.never_started("o/r", _run("test", "failure", id=5))
+
+
+def test_on_a_pr_head_it_is_not_run_rather_than_red(monkeypatch):
+    monkeypatch.setattr(mg, "sh_strict", _gh(_answers(
+        ["test"], [_run("test", "failure", id=5)], notes={5: [BILLING]})))
+    st_ = mg.read_state("o/r", 7)
+    assert st_.failed == [] and st_.missing == ["test"]
+    assert mg.judge(st_) == (False, "required check(s) not run: test")
+
+
+def test_a_commit_status_of_the_same_name_does_not_stand_in_for_it(monkeypatch):
+    monkeypatch.setattr(mg, "sh_strict", _gh(_answers(
+        ["test", "lint"], [_run("test", "failure", id=5)], notes={5: [BILLING]},
+        statuses=json.dumps([{"context": "test", "state": "success"},
+                             {"context": "lint", "state": "success"}]))))
+    st_ = mg.read_state("o/r", 7)
+    assert st_.missing == ["test"] and mg.judge(st_)[0] is False
+
+
+def test_a_real_failure_on_a_pr_head_is_still_red(monkeypatch):
+    monkeypatch.setattr(mg, "sh_strict", _gh(_answers(
+        ["test"], [_run("test", "failure", id=5)], notes={5: [REAL]})))
+    st_ = mg.read_state("o/r", 7)
+    assert st_.failed == ["test"] and mg.judge(st_)[1].startswith(mg.RED_CHECKS)
+
+
+def test_on_a_base_it_is_not_a_red_main(monkeypatch):
+    monkeypatch.setattr(mg, "sh_strict", _gh(_answers(
+        ["test"], [_run("test", "success", id=1)],
+        base_runs=[_run("test", "failure", id=9), _run("build", "failure", id=10)],
+        notes={9: [BILLING], 10: [REAL]})))
+    assert mg.read_state("o/r", 7).base_red == ["build"]
+
+
+OUTCOME = st.sampled_from(["success", "failed", "never started"])
+
+
+@given(st.dictionaries(st.sampled_from(["test", "build", "lint", "typecheck"]), OUTCOME, min_size=1))
+def test_green_means_every_required_check_ran_and_passed(outcomes):
+    """Whatever mix of results a head carries: a job that never started is
+    never counted as failed, and never lets the PR through."""
+    runs, notes = [], {}
+    for i, (name, outcome) in enumerate(sorted(outcomes.items()), start=1):
+        runs.append(_run(name, "success" if outcome == "success" else "failure", id=i))
+        notes[i] = [] if outcome == "success" else [BILLING if outcome == "never started" else REAL]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(mg, "sh_strict", _gh(_answers(sorted(outcomes), runs, notes=notes)))
+        st_ = mg.read_state("o/r", 7)
+    want = lambda o: sorted(n for n, got in outcomes.items() if got == o)  # noqa: E731
+    assert (sorted(st_.missing), sorted(st_.failed)) == (want("never started"), want("failed"))
+    assert (mg.judge(st_)[0] is True) == (set(outcomes.values()) == {"success"})

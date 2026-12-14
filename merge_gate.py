@@ -341,6 +341,31 @@ def check_runs(repo, sha):
     return runs
 
 
+# How GitHub annotates a job it refused to start: billing, a spending limit.
+_NOT_STARTED = "The job was not started because"
+
+
+def never_started(repo, run):
+    """Did GitHub refuse to start this Actions job? Raises ReadFailed.
+
+    Such a run still concludes `failure`, within seconds and without a step
+    having executed, so it says nothing about the code. On a PR head that is
+    a required check that did not run; on a base it is not a red main. The
+    reason is only in the run's annotation, so this costs a read per failed
+    Actions run -- callers cache it.
+    """
+    if run.get("app") != "github-actions" or run.get("conclusion") != "failure":
+        return False
+    out = sh_strict("api", f"repos/{repo}/check-runs/{run['id']}/annotations",
+                    "--jq", "[.[].message]")
+    if out is None:
+        raise ReadFailed(f"{repo}: annotations not found for check run {run['id']}")
+    try:
+        return any(_NOT_STARTED in (m or "") for m in json.loads(out))
+    except (json.JSONDecodeError, TypeError):
+        raise ReadFailed(f"{repo}: unparseable annotations for check run {run['id']}")
+
+
 # A commit status's state, as the check-run conclusion grade_checks() reads.
 _STATUS_CONCLUSION = {"success": "success", "pending": None}
 
@@ -619,6 +644,14 @@ def read_state(repo, number, cache=None, stop=None, cfg=None):
     if any(c not in latest for c in st.required):
         bail_if(stop)
         latest = {**commit_statuses(repo, sha), **latest}
+
+    def unstarted(run):
+        return cache.get(("never_started", repo, run.get("id")),
+                         lambda: never_started(repo, run))
+    # Dropped only now, after the statuses went in under the check runs: a
+    # commit status of the same name must not stand in for the job.
+    latest = {c: run for c, run in latest.items()
+              if c not in st.required or not unstarted(run)}
     grade_checks(st, latest)
     if st.missing or st.failed or st.pending or st.skipped:
         return st
@@ -641,7 +674,8 @@ def read_state(repo, number, cache=None, stop=None, cfg=None):
     st.base_red = sorted(
         name for name, run in latest_by_name(runs).items()
         if run.get("conclusion") in BASE_RED
-        and is_correctness_check(name, st.declared))
+        and is_correctness_check(name, st.declared)
+        and not unstarted(run))
     return st
 
 
