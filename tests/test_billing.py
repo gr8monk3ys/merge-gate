@@ -16,18 +16,31 @@ BILLING = ("The job was not started because recent account payments have failed 
            "spending limit needs to be increased. Please check the 'Billing & plans' "
            "section in your settings")
 REAL = "Process completed with exit code 1."
+# `[steps executed, runner name]` of the Actions job behind a check run.
+UNSTARTED_JOB, RAN_JOB = '[0, ""]', '[4, "GitHub Actions 12"]'
 
 
 def _answers(required, runs, base_runs=(), notes=None, statuses="[]"):
     """`_repo`, plus each run's annotations: notes = {run id: [messages]}."""
     return ([(f"check-runs/{i}/annotations", json.dumps(m)) for i, m in (notes or {}).items()]
+            + [("actions/jobs/", UNSTARTED_JOB)]
             + [("/status?per_page", statuses)]
             + _repo(required, runs, base_runs=list(base_runs)))
 
 
 def test_a_billing_refusal_is_a_job_that_never_started(monkeypatch):
-    monkeypatch.setattr(mg, "sh_strict", _gh([("check-runs/5/annotations", json.dumps([BILLING]))]))
+    monkeypatch.setattr(mg, "sh_strict", _gh([("check-runs/5/annotations", json.dumps([BILLING])),
+                                              ("actions/jobs/5", UNSTARTED_JOB)]))
     assert mg.never_started("o/r", _run("test", "failure", id=5))
+
+
+@pytest.mark.parametrize("job", [RAN_JOB, '[0, "GitHub Actions 12"]', '[1, ""]'])
+def test_a_job_that_ran_cannot_claim_it_never_started(monkeypatch, job):
+    """Annotations are written by the job's own code (`::error::`), so the
+    text alone would let a failing job on main hide itself."""
+    monkeypatch.setattr(mg, "sh_strict", _gh([("check-runs/5/annotations", json.dumps([BILLING])),
+                                              ("actions/jobs/5", job)]))
+    assert not mg.never_started("o/r", _run("test", "failure", id=5))
 
 
 def test_a_job_that_ran_and_failed_did_start(monkeypatch):
@@ -45,8 +58,10 @@ def test_only_a_failed_actions_run_is_asked_about(monkeypatch, run):
 
 
 @pytest.mark.parametrize("answer", [None, "<html>502</html>"])
-def test_annotations_that_cannot_be_read_are_not_an_answer(monkeypatch, answer):
-    monkeypatch.setattr(mg, "sh_strict", lambda *a: answer)
+@pytest.mark.parametrize("unreadable", ["/annotations", "actions/jobs/"])
+def test_a_read_that_fails_is_not_an_answer(monkeypatch, answer, unreadable):
+    monkeypatch.setattr(mg, "sh_strict", _gh([
+        (unreadable, answer), ("/annotations", json.dumps([BILLING])), ("actions/jobs/", UNSTARTED_JOB)]))
     with pytest.raises(mg.ReadFailed):
         mg.never_started("o/r", _run("test", "failure", id=5))
 
@@ -81,6 +96,15 @@ def test_on_a_base_it_is_not_a_red_main(monkeypatch):
         base_runs=[_run("test", "failure", id=9), _run("build", "failure", id=10)],
         notes={9: [BILLING], 10: [REAL]})))
     assert mg.read_state("o/r", 7).base_red == ["build"]
+
+
+def test_a_refused_rerun_does_not_hide_the_real_failure_before_it(monkeypatch):
+    monkeypatch.setattr(mg, "sh_strict", _gh(_answers(
+        ["test"], [_run("test", "success", id=1)],
+        base_runs=[_run("test", "failure", id=8, done="2026-11-01T00:00:00Z"),
+                   _run("test", "failure", id=9, done="2026-11-02T00:00:00Z")],
+        notes={8: [REAL], 9: [BILLING]})))
+    assert mg.read_state("o/r", 7).base_red == ["test"]
 
 
 OUTCOME = st.sampled_from(["success", "failed", "never started"])

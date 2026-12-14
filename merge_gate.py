@@ -350,20 +350,32 @@ def never_started(repo, run):
 
     Such a run still concludes `failure`, within seconds and without a step
     having executed, so it says nothing about the code. On a PR head that is
-    a required check that did not run; on a base it is not a red main. The
-    reason is only in the run's annotation, so this costs a read per failed
-    Actions run -- callers cache it.
+    a required check that did not run; on a base it is not a red main.
+
+    Two facts, both required. The annotation gives the reason, but a job's
+    own code can write annotations, so the job record must agree: no step
+    ran and no runner was assigned, which a job that executed cannot fake.
+    That is two reads for a refused run and one for any other failed Actions
+    run -- callers cache it.
     """
     if run.get("app") != "github-actions" or run.get("conclusion") != "failure":
         return False
-    out = sh_strict("api", f"repos/{repo}/check-runs/{run['id']}/annotations",
-                    "--jq", "[.[].message]")
-    if out is None:
-        raise ReadFailed(f"{repo}: annotations not found for check run {run['id']}")
-    try:
-        return any(_NOT_STARTED in (m or "") for m in json.loads(out))
-    except (json.JSONDecodeError, TypeError):
-        raise ReadFailed(f"{repo}: unparseable annotations for check run {run['id']}")
+
+    def read(path, jq, what):
+        out = sh_strict("api", f"repos/{repo}/{path}", "--jq", jq)
+        if out is None:
+            raise ReadFailed(f"{repo}: {what} not found for check run {run['id']}")
+        try:
+            return json.loads(out)
+        except json.JSONDecodeError:
+            raise ReadFailed(f"{repo}: unparseable {what} for check run {run['id']}")
+
+    notes = read(f"check-runs/{run['id']}/annotations", "[.[].message]", "annotations")
+    if not any((m or "").startswith(_NOT_STARTED) for m in notes):
+        return False
+    # An Actions check run and its job share an id.
+    return read(f"actions/jobs/{run['id']}", '[(.steps|length), (.runner_name // "")]',
+                "job") == [0, ""]
 
 
 # A commit status's state, as the check-run conclusion grade_checks() reads.
@@ -671,11 +683,15 @@ def read_state(repo, number, cache=None, stop=None, cfg=None):
     bail_if(stop)
     runs = cache.get(("base_runs", repo, st.branch_head),
                      lambda: check_runs(repo, st.branch_head))
+    # Refused runs go before the newest of each name is taken, so a refused
+    # re-run cannot hide the real failure it followed.
+    ran = [r for r in runs if not (r.get("conclusion") in BASE_RED
+                                   and is_correctness_check(r.get("name") or "", st.declared)
+                                   and unstarted(r))]
     st.base_red = sorted(
-        name for name, run in latest_by_name(runs).items()
+        name for name, run in latest_by_name(ran).items()
         if run.get("conclusion") in BASE_RED
-        and is_correctness_check(name, st.declared)
-        and not unstarted(run))
+        and is_correctness_check(name, st.declared))
     return st
 
 

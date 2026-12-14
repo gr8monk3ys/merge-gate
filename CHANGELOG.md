@@ -13,7 +13,8 @@ Releases before 0.9.0 are described by their commit and PR messages;
   a red required check on every PR head and as a red base on every repo, so
   with billing down nothing in a private repo could be judged. The reason is
   in the run's annotation ("The job was not started because ..."); the gate
-  now reads it for a failed Actions run. On a PR head the check is `not run`,
+  now reads it for a failed Actions run and believes it only when the job
+  record agrees that no step ran and no runner was assigned. On a PR head the check is `not run`,
   which still blocks, and a commit status of the same name does not stand in
   for it. On a base it no longer holds every PR as "main is red". A run that
   started and failed is graded as before (DECISIONS §48).

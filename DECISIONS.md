@@ -877,9 +877,12 @@ On 2026-12-12 Actions stopped starting jobs on the owner's private repos for
 billing. Every job still reported a check run, concluded `failure`, in three
 seconds, with no steps. Read at face value that made every PR red and, through
 the red-base hold, every repo's main broken, and the fix loop was sent after
-tests that had not run. The run's only honest content is its annotation, so
-the gate reads that. On a head the check is missing, which blocks exactly as a
+tests that had not run. The run's annotation gives the reason, and the job
+record shows no step ran and no runner was assigned; the gate requires both,
+because a job's own code can write annotations and must not be able to call
+its failure a refusal. On a head the check is missing, which blocks exactly as a
 check that never reported does (§42), and nothing of the same name posted as a
 commit status can take its place. On a base it is no evidence either way, so
-it is not the "main is broken" that holds green PRs. The cost is one read per
-failed Actions run, cached for the sweep.
+it is not the "main is broken" that holds green PRs, though an earlier run of
+the same name that did fail still is. The cost is one read per failed Actions
+run and a second for a refused one, cached for the sweep.
