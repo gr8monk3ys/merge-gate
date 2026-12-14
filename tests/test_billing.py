@@ -124,3 +124,12 @@ def test_green_means_every_required_check_ran_and_passed(outcomes):
     want = lambda o: sorted(n for n, got in outcomes.items() if got == o)  # noqa: E731
     assert (sorted(st_.missing), sorted(st_.failed)) == (want("never started"), want("failed"))
     assert (mg.judge(st_)[0] is True) == (set(outcomes.values()) == {"success"})
+
+
+def test_every_attempt_is_read_not_only_the_latest(monkeypatch):
+    """GitHub lists only the latest attempt of each check by default, which
+    would show a refused re-run and hide the real failure it re-ran."""
+    seen = []
+    monkeypatch.setattr(mg, "sh_strict", lambda *a: seen.append(a) or "[]")
+    mg.check_runs("o/r", "base0")
+    assert "filter=all" in seen[0][1]

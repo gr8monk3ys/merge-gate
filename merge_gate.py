@@ -320,7 +320,10 @@ def check_runs(repo, sha):
     have only an older attempt of it visible. `--paginate` with a
     per-page projection emits one JSON array per page, one per line (§23).
     """
-    out = sh_strict("api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
+    # filter=all: the default lists only the latest attempt of each check,
+    # so a re-run GitHub refused to start would hide the failure it re-ran
+    # (never_started). latest_by_name() still picks the newest.
+    out = sh_strict("api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=all",
                     "--paginate", "--jq",
                     "[.check_runs[]|{id,name,status,conclusion,started_at,"
                     "completed_at,app:.app.slug}]")
