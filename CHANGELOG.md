@@ -3,6 +3,22 @@
 Releases before 0.9.0 are described by their commit and PR messages;
 `DECISIONS.md` tells why each rule exists.
 
+## 0.17.1 — a job that never started is not a red check
+
+### Fixed
+
+- **A check run GitHub refused to start is read as not run.** When Actions
+  will not start a job (failed payment, spending limit) the job still reports
+  a check run that concludes `failure` within seconds. The gate read that as
+  a red required check on every PR head and as a red base on every repo, so
+  with billing down nothing in a private repo could be judged. The reason is
+  in the run's annotation ("The job was not started because ..."); the gate
+  now reads it for a failed Actions run and believes it only when the job
+  record agrees that no step ran and no runner was assigned. On a PR head the check is `not run`,
+  which still blocks, and a commit status of the same name does not stand in
+  for it. On a base it no longer holds every PR as "main is red". A run that
+  started and failed is graded as before (DECISIONS §48).
+
 ## 0.17.0 — Renovate's PR bodies are read
 
 ### Added

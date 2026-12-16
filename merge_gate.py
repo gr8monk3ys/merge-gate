@@ -320,7 +320,10 @@ def check_runs(repo, sha):
     have only an older attempt of it visible. `--paginate` with a
     per-page projection emits one JSON array per page, one per line (§23).
     """
-    out = sh_strict("api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
+    # filter=all: the default lists only the latest attempt of each check,
+    # so a re-run GitHub refused to start would hide the failure it re-ran
+    # (never_started). latest_by_name() still picks the newest.
+    out = sh_strict("api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=all",
                     "--paginate", "--jq",
                     "[.check_runs[]|{id,name,status,conclusion,started_at,"
                     "completed_at,app:.app.slug}]")
@@ -339,6 +342,43 @@ def check_runs(repo, sha):
             raise ReadFailed(f"{repo}: unexpected check-runs shape for {sha[:8]}")
         runs.extend(r for r in page if isinstance(r, dict))
     return runs
+
+
+# How GitHub annotates a job it refused to start: billing, a spending limit.
+_NOT_STARTED = "The job was not started because"
+
+
+def never_started(repo, run):
+    """Did GitHub refuse to start this Actions job? Raises ReadFailed.
+
+    Such a run still concludes `failure`, within seconds and without a step
+    having executed, so it says nothing about the code. On a PR head that is
+    a required check that did not run; on a base it is not a red main.
+
+    Two facts, both required. The annotation gives the reason, but a job's
+    own code can write annotations, so the job record must agree: no step
+    ran and no runner was assigned, which a job that executed cannot fake.
+    That is two reads for a refused run and one for any other failed Actions
+    run -- callers cache it.
+    """
+    if run.get("app") != "github-actions" or run.get("conclusion") != "failure":
+        return False
+
+    def read(path, jq, what):
+        out = sh_strict("api", f"repos/{repo}/{path}", "--jq", jq)
+        if out is None:
+            raise ReadFailed(f"{repo}: {what} not found for check run {run['id']}")
+        try:
+            return json.loads(out)
+        except json.JSONDecodeError:
+            raise ReadFailed(f"{repo}: unparseable {what} for check run {run['id']}")
+
+    notes = read(f"check-runs/{run['id']}/annotations", "[.[].message]", "annotations")
+    if not any((m or "").startswith(_NOT_STARTED) for m in notes):
+        return False
+    # An Actions check run and its job share an id.
+    return read(f"actions/jobs/{run['id']}", '[(.steps|length), (.runner_name // "")]',
+                "job") == [0, ""]
 
 
 # A commit status's state, as the check-run conclusion grade_checks() reads.
@@ -619,6 +659,14 @@ def read_state(repo, number, cache=None, stop=None, cfg=None):
     if any(c not in latest for c in st.required):
         bail_if(stop)
         latest = {**commit_statuses(repo, sha), **latest}
+
+    def unstarted(run):
+        return cache.get(("never_started", repo, run.get("id")),
+                         lambda: never_started(repo, run))
+    # Dropped only now, after the statuses went in under the check runs: a
+    # commit status of the same name must not stand in for the job.
+    latest = {c: run for c, run in latest.items()
+              if c not in st.required or not unstarted(run)}
     grade_checks(st, latest)
     if st.missing or st.failed or st.pending or st.skipped:
         return st
@@ -638,8 +686,13 @@ def read_state(repo, number, cache=None, stop=None, cfg=None):
     bail_if(stop)
     runs = cache.get(("base_runs", repo, st.branch_head),
                      lambda: check_runs(repo, st.branch_head))
+    # Refused runs go before the newest of each name is taken, so a refused
+    # re-run cannot hide the real failure it followed.
+    ran = [r for r in runs if not (r.get("conclusion") in BASE_RED
+                                   and is_correctness_check(r.get("name") or "", st.declared)
+                                   and unstarted(r))]
     st.base_red = sorted(
-        name for name, run in latest_by_name(runs).items()
+        name for name, run in latest_by_name(ran).items()
         if run.get("conclusion") in BASE_RED
         and is_correctness_check(name, st.declared))
     return st

@@ -870,3 +870,19 @@ requires `merge-gate/review` is the condition that makes an arm safe (46),
 so it is the one fact worth reading: wherever it holds the repo is native.
 The flag is kept for repos that set it, with its DRIFT check, so a flagged
 repo whose protection is lost still holds rather than merging.
+
+### 48. A job that never started is not a result (0.17.1).
+
+On 2026-12-12 Actions stopped starting jobs on the owner's private repos for
+billing. Every job still reported a check run, concluded `failure`, in three
+seconds, with no steps. Read at face value that made every PR red and, through
+the red-base hold, every repo's main broken, and the fix loop was sent after
+tests that had not run. The run's annotation gives the reason, and the job
+record shows no step ran and no runner was assigned; the gate requires both,
+because a job's own code can write annotations and must not be able to call
+its failure a refusal. On a head the check is missing, which blocks exactly as a
+check that never reported does (§42), and nothing of the same name posted as a
+commit status can take its place. On a base it is no evidence either way, so
+it is not the "main is broken" that holds green PRs, though an earlier run of
+the same name that did fail still is. The cost is one read per failed Actions
+run and a second for a refused one, cached for the sweep.
