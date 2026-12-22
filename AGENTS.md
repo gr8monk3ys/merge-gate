@@ -14,7 +14,11 @@ them every time, not only when one happens to trigger:
   `/impeccable critique` or `/impeccable audit` on it before you're done.
 - **Ponytail** is always on: the simplest code that works, no unrequested
   abstractions or dependencies. Run `ponytail-review` on the diff before
-  opening a PR and cut what the task didn't need.
+  opening a PR and cut what the task didn't need. Simplest correct fix at the
+  root cause, not the smallest diff.
+- **Corrections become checks:** a mistake corrected twice becomes a lint,
+  type or test whose error names the fix; delete the prose once it lands.
+  `scripts/agent_ratchet.py` fails any new suppression or uncited TODO.
 - **Tests:** run `./scripts/verify` before finishing. A hook runs it anyway
   and won't let the session end while it fails. Never skip, weaken or delete a
   test to get it green.

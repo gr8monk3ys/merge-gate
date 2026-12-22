@@ -25,3 +25,5 @@ shape and bump cases offline.
 Nothing to stop. The gate before a PR is `./scripts/verify` (Ruff, pytest, this same validation).
 `merge_gate.py` and `ci_watchdog.py` need `gh` and a `repos.yml`, so they are not part of this.
 The gate is a dry run unless `DRY_RUN=0` is set; never set it to try a change.
+
+The top features, each with its check, are in `features/README.md`.

@@ -1,11 +1,14 @@
 PY ?= .venv/bin/python
 
-.PHONY: check lint test validate
+.PHONY: check lint ratchet test validate
 
-check: lint test validate
+check: lint ratchet test validate
 
 lint:
 	$(PY) -m ruff check .
+
+ratchet:
+	$(PY) scripts/agent_ratchet.py
 
 test:
 	$(PY) -m pytest -q
