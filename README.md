@@ -1,7 +1,7 @@
 # merge-gate
 
-Auto-merge bot PRs across a fleet of repositories — only when a computation,
-not a person, says the diff is safe.
+Auto-merges bot PRs across a fleet of repositories when each PR passes a fixed
+set of computed checks. Everything else goes to review.
 
 Built for a fleet of ~80 repos where Dependabot and scheduled coding agents
 open more pull requests than anyone can read. Review was the bottleneck, and
@@ -16,8 +16,8 @@ Made by [Lorenzo Scaturchio](https://lscaturchio.xyz).
 
 ## The rule
 
-Four conditions. All required. No overrides. (Then the circuit breakers
-below get a veto.)
+All four conditions are required, with no override. The circuit breakers below
+can still block the merge.
 
 1. **The diff's shape is on the allowlist** — computed from the changed file
    paths, never from the title, the branch name, a label, or the loop that
