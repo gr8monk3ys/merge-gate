@@ -607,7 +607,7 @@ def test_verdicts_are_filed_in_queue_order_whatever_order_reads_finish(monkeypat
 # ceiling, so what the resolver may pick is unbounded above. Two-sided TO
 # two-sided is not that case -- both ends are stated on both sides.
 #
-# Every title below is a real open PR in gr8monk3ys/g-m, hand-checked against
+# Every title below is a real open PR in one private repo, hand-checked against
 # its versions. Four of the ten were being refused as `unknown` while being
 # patch or minor, which is why the repo held 13 stale bumps.
 
