@@ -1,44 +1,114 @@
 # merge-gate
 
-Auto-merges bot PRs across a fleet of repositories when each PR passes a fixed
-set of computed checks. Everything else goes to review.
+Merges the bot pull requests that a computation can prove boring. Everything
+else waits for a review.
 
-Built for a fleet of ~80 repos where Dependabot and scheduled coding agents
-open more pull requests than anyone can read. Review was the bottleneck, and
-the first attempt to fix it — an agent that "enabled auto-merge on anything
-green with an eligible shape" — judged shape by eye, armed a 197-file diff to
-land unreviewed, and later let a major version merge 130 seconds after it was
-force-pushed into a PR that had been judged as a minor. Every rule in this
-repo is the fix for something like that. [`DECISIONS.md`](DECISIONS.md) tells
-each story.
+![Seven real Renovate pull requests run through the classifier. Three share the title Update non-major dependencies: one is a lockfile-only minor and may merge, one also edits a workflow, one hides a major](docs/titles-vs-shapes.png)
 
-Made by [Lorenzo Scaturchio](https://lscaturchio.xyz).
+Three of those are titled "Update non-major dependencies". One is what it says.
+One also edits a deploy workflow. One carries `golang.org/x/crypto` from 0.60 to
+0.61, and under `0.x` a minor is allowed to break you. So the gate never judges a
+pull request by its title, branch, label or author's word. It reads the changed
+paths and the version numbers.
+
+It was built for a fleet of about 80 repos where Dependabot and scheduled coding
+agents open more pull requests than anyone can read. The first version asked an
+agent to judge by eye. It armed a 197-file diff to land unreviewed, and later a
+major version landed 130 seconds after it was force-pushed into a pull request
+that had been judged as a minor. Every rule here is the fix for something like
+that. [`DECISIONS.md`](DECISIONS.md) tells each story.
 
 ## The rule
 
-All four conditions are required, with no override. The circuit breakers below
-can still block the merge.
+A pull request merges on its shape only when all four hold. There is no override.
 
-1. **The diff's shape is on the allowlist** — computed from the changed file
-   paths, never from the title, the branch name, a label, or the loop that
-   claims to have produced it.
-2. **The repo has at least one required status check that actually runs on
-   pull requests, and at least one of them is a correctness gate** — a
-   test/build/lint/typecheck job, judged by name or declared in `repos.yml`
-   `correctness_checks`. A shape match on an ungated repo does not merge; a
-   repo with auto-merge on and only a security scan required is **DRIFT**.
-3. **Every required check is green at the exact commit that was judged** —
-   the newest run of each name, across every page of check runs; `skipped`
-   counts only for names the repo lists in `may_skip`; still-running is not
-   green — and
-   that commit is what gets merged (`gh pr merge --match-head-commit`).
-   Nothing is ever *armed*: an arm is standing permission to merge future
-   content on the strength of a judgement about past content.
-4. **Those checks ran against the base branch's current head.** A PR's
-   `base.sha` is the base its checks saw; if the branch has moved since —
-   by anyone, or by this sweep's own previous merge — the green is stale
-   and the PR waits. One merge per base branch per sweep; a stale
-   Dependabot PR is asked to rebase, a stale loop PR routes to review.
+1. **The shape of the diff is on the allowlist.** Computed from the changed
+   paths, never from what the pull request says about itself.
+2. **The repo has a required check that is a real correctness gate**: a test,
+   build, lint or typecheck job that runs on pull requests. A repo with auto-merge
+   on and only a security scan required is reported as **drift**.
+3. **Every required check is green at the exact commit that was judged**, and
+   that commit is what gets merged (`--match-head-commit`). If the head moved,
+   GitHub refuses. Still running is not green. Skipped is not green either, unless the
+   repo lists that check in `may_skip`.
+4. **Those checks ran against the current head of the base branch.** One merge
+   moves the base, so it is one merge per base branch per sweep.
+
+| Shape | May merge | Goes to review |
+|---|---|---|
+| `lockfile-only` | patch and minor | a major hiding in `uv.lock` |
+| `dependency-bump` | patch and minor, manifest plus lockfile | a group with one major, a `0.x` minor, a bare SHA |
+| `tests-only` | new test files, if the repo opted in | any edit to an existing test |
+| `data-artifact-only` | paths the repo opted in | everything, if it never did |
+| `ci-fix` | lines on a reviewed whitelist | a workflow edit that only reads like a fix |
+| anything else | with a review on that exact commit, if the repo opted in | by default |
+
+An unreadable diff goes to review. "I could not check" never resolves to "there
+is nothing there".
+
+## Quick start
+
+Python 3.11 or newer. [`gh`](https://cli.github.com/) is used when it is signed
+in; without it the same calls go over the REST API with `GH_TOKEN`.
+
+```sh
+pip install "merge-gate[yaml] @ git+https://github.com/gr8monk3ys/merge-gate"
+
+export GATE_OWNERS="you,your-org"   # every account the fleet lives under
+merge-gate                          # report only, the default
+```
+
+The report sorts every open bot pull request into *would merge*, *stale base*,
+*routed to review*, *skipped*, *drift*, *held* and *no verdict*. Nothing is
+written to GitHub until you say so:
+
+```sh
+DRY_RUN=0 merge-gate                # merge judged heads, label the rest needs-review
+```
+
+One thing to settle first. A pull request merging on its shape also needs a
+`merge-gate/diff-review` commit status of `success`, posted by whatever reviews
+your diffs. If nothing in your fleet posts one, nothing merges until `repos.yml`
+says so:
+
+```yaml
+defaults:
+  require_diff_review: false
+```
+
+[`repos.example.yml`](repos.example.yml) has every other setting. For a scheduled
+job, pin the install to a commit.
+
+## What stops it
+
+A green pull request on the allowlist is still **held** when the repo is paused,
+when an earlier gate merge there was reverted and nobody has acknowledged it,
+when the repo already took its 3 gate merges in the last 24 hours, or when the
+base branch is red. Every verdict is one JSON line in a ledger, and the breakers
+read that ledger. If a real run cannot write it, the run refuses to start.
+
+What it never does:
+
+- Judge a pull request a person opened, unless the repo opted in to the reviewed
+  path and an owner opened it. Even then only a review merges it.
+- Merge a draft.
+- Leave an auto-merge arm standing, except where GitHub's own auto-merge is the
+  merge step on purpose (*Native auto-merge* below).
+- Report a failed API read as a verdict. It gets its own section.
+
+## Limits
+
+- It does not review anything. It reads a verdict someone else posted, and anyone
+  with push access can post one.
+- Test-count evidence comes from CI that runs the pull request's own code. It
+  catches accidents. It does not stop a malicious author.
+- Settings that only live in a ruleset are not seen; it reads classic branch
+  protection.
+
+## Reference
+
+<details>
+<summary>Every shape, in full</summary>
 
 | Shape | Merges when | Never merges |
 |---|---|---|
@@ -54,7 +124,10 @@ A **content veto** sits on top of all of it: if any changed path is editorial
 content, the PR does not auto-merge whatever its shape. And an *unreadable*
 diff vetoes — "I could not check" never resolves to "there is nothing there".
 
-## The reviewed path
+</details>
+
+<details>
+<summary>The reviewed path: <code>allow_reviewed</code></summary>
 
 The allowlist answers "is this diff safe by its shape". A feature PR never
 is, so it waits for a person. A repo may name a second answer:
@@ -95,7 +168,10 @@ checks: it could redefine them. That is read from the compare of the exact
 range merged, renames included. The ledger row carries `review` (the state read) and its reason
 reads `mixed (reviewed); green: …`.
 
-## Native auto-merge
+</details>
+
+<details>
+<summary>Native auto-merge</summary>
 
 `native_auto_merge: true` in a repo's entry hands the merge itself to
 GitHub. It needs `merge-gate/review` among the base branch's required status
@@ -140,7 +216,10 @@ In such a repo the gate:
 Every removal ends its line in `DISARMED`. Absent or anything but a literal
 `true`, nothing above applies: the gate merges, and retires every arm.
 
-## The diff review
+</details>
+
+<details>
+<summary>The diff review</summary>
 
 The allowlist answers "is this diff safe by its shape", and nobody reads a
 shaped PR before it merges. So the gate asks for one reader: a PR merging
@@ -165,7 +244,10 @@ hard they looked, is the operator's to arrange. Anyone with push access can
 post one, the PR's own author included, so this is a separation of runs, not
 of credentials.
 
-## Circuit breakers
+</details>
+
+<details>
+<summary>Circuit breakers</summary>
 
 A green, allowlisted PR is still **HELD** — its own report section and
 ledger decision, never merged, applied in dry runs too — when:
@@ -184,7 +266,10 @@ ledger decision, never merged, applied in dry runs too — when:
 - any correctness check on the base branch's head is red (newest run per
   name; `cancelled` does not count).
 
-## Test-count evidence
+</details>
+
+<details>
+<summary>Test-count evidence for tests-only pull requests</summary>
 
 No scan of a new test file's text can prove it doesn't end the run early
 (`os._exit` reached through `__import__`, `importlib`, `setattr`, ...). A
@@ -251,7 +336,10 @@ repo (`allow_tests_only`), and why the report should be computed from the
 runner's own result files (JUnit XML, `--json`) in a step after the tests,
 not from anything the tests themselves write.
 
-## Merge ledger
+</details>
+
+<details>
+<summary>Merge ledger</summary>
 
 Every verdict — merged, would-merge, stale, routed, skipped, drift, held,
 no verdict — appends one JSON line to `MERGE_GATE_LEDGER` (default
@@ -279,43 +367,10 @@ last `run` already ingested, so each sweep lands exactly once.
 `sweep(record=False)` lets a read-only consumer ask the gate without
 appending.
 
-## What it never does
+</details>
 
-- Never runs `gh pr merge --auto`. It **disarms** any arm it finds.
-- Never merges a PR a human opened, whatever the diff looks like.
-- Never merges a draft.
-- Never renders a failed API read as a verdict. A PR GitHub did not answer
-  about is reported in its own section, not filed as decided.
-- Never reports a drained queue it did not fully enumerate. Search endpoints
-  cap silently; it lists per repo and cross-checks the total.
-
-## Install
-
-```sh
-pip install "merge-gate @ git+https://github.com/gr8monk3ys/merge-gate@v0.10.0"
-```
-
-That puts three console scripts on `PATH` — `merge-gate`, `ci-watchdog`,
-`classify-pr` — so the gate runs from anywhere, not only from a checkout.
-Running the files directly still works and is equivalent.
-
-## Quickstart
-
-Needs Python ≥ 3.11. An authenticated [`gh`](https://cli.github.com/) is used
-when it is present and working; when it is not, the same calls go over the
-REST API instead (see *Transport* below), so no binary is strictly required.
-
-```sh
-export GATE_OWNERS="you,your-org"      # every account the fleet lives under
-
-merge-gate                             # report only — the default
-DRY_RUN=0 merge-gate                   # merge judged heads, label the rest
-```
-
-The report separates *would merge* / *stale base* / *routed to review* /
-*skipped (ungated repo)* / *drift (auto-merge on, no correctness gate)* /
-*held by circuit breaker* / *no verdict (GitHub did not answer — retry, not a
-finding)*.
+<details>
+<summary>Environment variables</summary>
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -331,7 +386,10 @@ finding)*.
 | `MERGE_GATE_MAX_FIX_ATTEMPTS` | `3` | Distinct red heads a PR may reach before its verdict says `FIX CAP` and the auto-fixers leave it to a human; `repos.yml` `max_fix_attempts` overrides per repo. |
 | `GH_TRANSPORT` | `auto` | `gh` forces the binary, `rest` forces the REST API. `auto` uses the binary only when it can actually authenticate. |
 
-### Exit status
+</details>
+
+<details>
+<summary>Exit status</summary>
 
 | Code | `merge-gate` | `ci-watchdog` |
 |---|---|---|
@@ -340,7 +398,10 @@ finding)*.
 | `3` | The budget ran out before a single PR was judged. The report prints `STOPPED AT BUDGET`, and the status is non-zero so a scheduler shows the run red instead of green over a sweep that did not happen. |
 | `4` | A real run (`DRY_RUN=0`) could not write the merge ledger, and refused to start. |
 
-### How a sweep spends its budget
+</details>
+
+<details>
+<summary>How a sweep spends its budget</summary>
 
 Reads run in parallel (`GATE_WORKERS`); verdicts and writes run serially,
 in queue order, after each PR's reads are in. The order matters: a verdict
@@ -352,17 +413,12 @@ Before a real merge the base head is re-read once more, uncached, so the
 "checks ran against the current base" rule is enforced at the moment of the
 write and not against a value cached minutes earlier.
 
-## The tools
+</details>
 
-| Script | Question it answers |
-|---|---|
-| `classify_pr.py` | What shape is each open PR, and would it merge? Pure classifier; `--validate` runs the self-tests plus any live fixtures you add. |
-| `merge_gate.py` | Merge what earns it, at its judged head. Label the rest `needs-review`. |
-| `ci_watchdog.py` | Is each repo's **default branch** still green — and since when? A red default branch blocks every merge in that repo and looks identical, from outside, to a repo with nothing to do. One repo sat that way for 37 days holding 15 mergeable PRs. |
-| `verify-gates.py` | Does every *required* check actually fire on pull requests? A required check that only runs on push never goes green on a PR, so nothing can ever merge. (A script, not an importable module — it is not installed.) |
-| `gh_transport.py` | Can this environment reach GitHub at all, and by which route? `--whoami` answers; `--difftest` proves the two routes agree. |
+<details>
+<summary><code>repos.yml</code>, field by field</summary>
 
-Optional: `repos.yml` (see `repos.example.yml`), looked for at
+`repos.yml` (see `repos.example.yml`), looked for at
 `GATE_REPOS_YML`, else `repos.yml` in the working directory. Per repo it
 reads `data_dir` (opt-in data paths), `may_skip` (required checks that may
 pass as skipped), `correctness_checks` (check names that are gates despite
@@ -381,7 +437,10 @@ review is owed. A missing or unreadable `repos.yml` reads the same way. The
 merge policy itself is constants at the top of `classify_pr.py`, and
 changing what merges is a one-line, deliberate edit.
 
-## Transport: the gate must run where `gh` does not
+</details>
+
+<details>
+<summary>Running without <code>gh</code></summary>
 
 A scheduled runner executed the gate 15+ times over three weeks, reported
 *"GitHub access is not enabled for this session"* each time, and skipped.
@@ -409,14 +468,6 @@ python3 gh_transport.py --whoami   # which transport, is there a credential
 DIFFTEST_REPO=you/repo python3 gh_transport.py --difftest   # both routes, live
 ```
 
-## Tests
-
-```sh
-pip install ".[dev]"
-pytest                          # pure: no network, no gh
-python3 classify_pr.py --validate
-```
-
 `--difftest` is deliberately **not** in CI: it needs a credential and a real
 fleet to compare against. It is the operator's check, run before trusting the
 REST route.
@@ -425,16 +476,60 @@ On Windows, run `pytest` from Git Bash (or with Git's `usr/bin` on `PATH`):
 the transport's timeout tests shell out to `sleep`, which PowerShell and
 `cmd.exe` do not have.
 
-The tests are the policy written as statements — *a group is as risky as its
+</details>
+
+<details>
+<summary>The other tools: <code>classify-pr</code>, <code>ci-watchdog</code>, <code>verify-gates.py</code></summary>
+
+The install puts `merge-gate`, `classify-pr` and `ci-watchdog` on your path. The
+other two run from a checkout.
+
+| Script | Question it answers |
+|---|---|
+| `classify_pr.py` | What shape is each open PR, and would it merge? Pure classifier; `--validate` runs the self-tests plus any live fixtures you add. |
+| `merge_gate.py` | Merge what earns it, at its judged head. Label the rest `needs-review`. |
+| `ci_watchdog.py` | Is each repo's **default branch** still green — and since when? A red default branch blocks every merge in that repo and looks identical, from outside, to a repo with nothing to do. One repo sat that way for 37 days holding 15 mergeable PRs. |
+| `verify-gates.py` | Does every *required* check actually fire on pull requests? A required check that only runs on push never goes green on a PR, so nothing can ever merge. (A script, not an importable module — it is not installed.) |
+| `gh_transport.py` | Can this environment reach GitHub at all, and by which route? `--whoami` answers; `--difftest` proves the two routes agree. |
+
+</details>
+
+<details>
+<summary>The script behind the picture</summary>
+
+Save as `demo.py` in a checkout and run it there. The seven fixtures are real pull requests, each with its source link. `merge` means the shape allows it; the other three conditions still apply.
+
+```python
+import json, pathlib
+from classify_pr import auto_mergeable, bump_kind, classify, promote_candidate
+
+row = "{:<48} {:<14} {:<6} {}".format
+print(row("TITLE", "SHAPE", "BUMP", "SHAPE ALLOWS"))
+for f in sorted(pathlib.Path("tests/fixtures/renovate").glob("*.json")):
+    pr = json.loads(f.read_text())
+    title, body, files = pr["title"], pr["body"], pr["files"]
+    shape = promote_candidate(classify(files), title, body)
+    print(row(title, shape, bump_kind(title, body) or "none",
+              "merge" if auto_mergeable(shape, files) else "review"))
+```
+
+</details>
+
+## Development
+
+```sh
+pip install ".[dev]"
+pytest                          # pure: no network, no gh
+python3 classify_pr.py --validate
+```
+
+The tests are the policy written as statements: *a group is as risky as its
 worst member*, *the sentence period is not part of the version*, *only
 "dirty" is a conflict verdict*. Read `tests/test_policy.py` as the spec.
 
-## Provenance
-
 Extracted on 2026-08-28 from the private control plane that runs it on a
-schedule. The numbers in the comments are real. The control plane vendored a
-copy for a month and the two drifted; as of 0.2.0 it installs this package as
-a dependency instead, which is why the entry points and the transport live
-here rather than there.
+schedule, which now installs it as a dependency.
 
-GPL-3.0-or-later.
+## Licence
+
+[GPL-3.0-or-later](LICENSE). Made by [Lorenzo Scaturchio](https://lscaturchio.xyz).
